@@ -8,6 +8,7 @@ package spike
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -29,9 +30,13 @@ type Result struct {
 }
 
 // Run executes the wasm module once with the given seed.
-func Run(ctx context.Context, wasm []byte, seed uint64) (Result, error) {
+func Run(ctx context.Context, wasm []byte, seed uint64) (_ Result, err error) {
 	r := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfigInterpreter())
-	defer r.Close(ctx)
+	defer func() {
+		if cerr := r.Close(ctx); cerr != nil && err == nil {
+			err = fmt.Errorf("spike: close runtime: %w", cerr)
+		}
+	}()
 	wasi_snapshot_preview1.MustInstantiate(ctx, r)
 
 	start := Epoch.UnixNano()
@@ -46,16 +51,17 @@ func Run(ctx context.Context, wasm []byte, seed uint64) (Result, error) {
 		WithNanosleep(func(ns int64) { now += ns })
 
 	t0 := time.Now()
-	mod, err := r.InstantiateWithConfig(ctx, wasm, cfg)
+	mod, ierr := r.InstantiateWithConfig(ctx, wasm, cfg)
 	if mod != nil {
 		_ = mod.Close(ctx)
 	}
 	res := Result{Stdout: out.String(), Virtual: time.Duration(now - start), Wall: time.Since(t0)}
-	if err != nil {
-		if ee, ok := err.(*sys.ExitError); ok && ee.ExitCode() == 0 {
+	if ierr != nil {
+		var ee *sys.ExitError
+		if errors.As(ierr, &ee) && ee.ExitCode() == 0 {
 			return res, nil
 		}
-		return res, fmt.Errorf("spike: run guest: %w", err)
+		return res, fmt.Errorf("spike: run guest: %w", ierr)
 	}
 	return res, nil
 }

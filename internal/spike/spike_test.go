@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 )
@@ -16,7 +15,7 @@ func buildGuest(t *testing.T) []byte {
 		t.Skip("builds a wasm guest; skipped with -short")
 	}
 	out := filepath.Join(t.TempDir(), "guest.wasm")
-	cmd := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-o", out, "./guest")
+	cmd := exec.Command("go", "build", "-o", out, "./guest")
 	cmd.Env = append(os.Environ(), "GOOS=wasip1", "GOARCH=wasm")
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build guest: %v\n%s", err, b)

@@ -169,8 +169,12 @@ func TestPermAndPick(t *testing.T) {
 
 func TestReadIsDeterministic(t *testing.T) {
 	a, b := make([]byte, 21), make([]byte, 21)
-	New(4).Read(a)
-	New(4).Read(b)
+	if _, err := New(4).Read(a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(4).Read(b); err != nil {
+		t.Fatal(err)
+	}
 	if string(a) != string(b) {
 		t.Fatal("Read not deterministic")
 	}
