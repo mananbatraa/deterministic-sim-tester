@@ -85,11 +85,42 @@ How the kernel behaves where it matters:
   or invariant, a leaked `Context` and a livelock each end the run with a
   typed `Failure`.
 - **Networks** implement `Route(packet) -> delays`: none loses the packet, one
-  delivers it, several duplicate it.
+  delivers it, several duplicate it. A network that also implements
+  `Admit(packet)` is asked again when each copy arrives, so a cable can be cut
+  while packets are on it.
+- **Faults that last** are traced as a start and an end event that share an ID
+  (`BeginFault`, `EndFault`). The subsystem that injects a fault does the
+  damage; the kernel only keeps the books, for shrinking and for the viewer.
 
 The trace hash is SHA-256 over every trace event, plus how many values each
 random stream produced. `CheckDeterminism` runs a setup twice and reports the
 first event where the runs differ.
+
+### The simulated network (`sim/net`)
+
+Every directed link has its own settings, state and random stream.
+
+| Effect | Model |
+|---|---|
+| Latency | base + uniform jitter + exponential tail for a fraction of packets |
+| Loss | independent, plus bursts (Gilbert-Elliott: a good and a bad state) |
+| Duplication | the second copy trails the first by another latency |
+| Reordering | natural overtaking from jitter, or `Ordered` links (like TCP) where only packets picked by `Reorder` are held up while others pass |
+| Bandwidth | bytes per second with a sender-side queue and an optional queue limit; the size of a message is the length of its canonical encoding |
+| Partitions | any set of directed links; `Split`, `OneWay`, `Isolate`, `Bridge` and `Ring` build the usual shapes |
+
+`Inject` puts a `Fault` on top of the normal behaviour, and `Clear` removes
+exactly that one. Overlapping faults combine: a link is cut while any fault cuts
+it, delays add up, independent losses multiply out, the smallest bandwidth
+counts. A cut drops packets sent during it and packets that would arrive during
+it, unless `SpareInFlight` lets the latter through. A packet sent before a cut
+and arriving after it is unaffected.
+
+Every packet draws the same number of random values from its link's stream,
+whatever happens to it. The luck of the k-th packet on a link therefore depends
+on the seed, the link and k alone, so removing one fault from a schedule does
+not reshuffle the luck of any other packet. (The protocol may of course react
+and send different packets.)
 
 ### Engine 2: WebAssembly engine (`wasm/`) for real Go code
 
@@ -173,6 +204,10 @@ flowchart LR
   native engine. `internal/detlint` type-checks the engine packages in a test
   and fails on any of them; an exception needs `//dst:allow <reason>`.
 - Every random choice draws from a named stream forked from the seed.
+- No floating point result may depend on the platform. Go's `math.Log`
+  is assembly on amd64 and portable code elsewhere, and on arm64 the compiler
+  fuses `x*y + z`, so the last bit can differ. `sim/rng` computes exponential delays in fixed point, and CI
+  compares golden hashes on amd64, arm64 and 32-bit x86.
 - The trace hash covers every event; `dst run --check-determinism` runs each
   seed twice and fails on any difference. CI runs it on a seed sample.
 

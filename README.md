@@ -34,20 +34,46 @@ fmt.Println(res.Reason, res.Hash, res.Failure)
 - Virtual time that jumps from event to event, with a total order on events.
 - Crash, restart, pause and resume; timers and memory die with a node, stable
   storage survives.
-- Pluggable networks that can lose, delay, reorder and duplicate packets.
+- A simulated network, described below.
 - A SHA-256 hash of the whole execution. `sim.CheckDeterminism` runs a setup
   twice and shows the first event that differs.
 - Failures for panics, broken assertions and invariants, livelocks, and
   messages that change after they were sent.
 
+### Simulated network
+
+[`sim/net`](sim/net) models each direction of each link: latency with jitter
+and a tail, random and bursty loss, duplication, reordering, bandwidth and
+queues. Partitions and other faults are added and removed during the run and can
+overlap:
+
+```go
+network, err := net.New(net.Config{Default: net.LAN()}) // or WAN, Hostile, your own
+s, err := sim.New(sim.Config{Seed: 42, Network: network})
+// ... add nodes 0 to 4 ...
+n, _ := net.Of(s)
+s.At(10*time.Second, "partition", func() {
+	// Node 2 still sees everyone; the two sides see only their own and node 2.
+	id, err := n.Inject(net.Cut("bridge", net.Bridge([]sim.NodeID{0, 1}, 2, []sim.NodeID{3, 4})))
+	// ...
+	s.At(20*time.Second, "heal", func() { n.Clear(id) })
+})
+```
+
+Each packet's luck depends only on the seed, its link and its position on that
+link, so removing one fault leaves the luck of every other packet alone.
+
 [`targets/pingpong`](targets/pingpong/pingpong.go) is the tutorial protocol:
-exactly-once pings through loss, duplication and crashes, checked over 300
-seeds.
+exactly-once pings through loss, duplication, crashes and partitions, checked
+over 300 seeds each on a simple and on a hostile network.
 
 In the token-ring benchmark the engine handles about 2 million events per
 second on one core of a cloud VM (`go test -bench . ./sim`).
 
-Still to come: realistic network, disk and clock faults, fault plans, the
+The same seed gives the same hash on amd64, arm64 and 32-bit x86; CI checks all
+three.
+
+Still to come: realistic disk and clock faults, fault plans, the
 linearizability checker, the CLI, the shrinker, the WebAssembly engine for
 real services, and the viewer.
 
