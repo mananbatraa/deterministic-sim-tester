@@ -1,11 +1,13 @@
 package pingpong
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/mananbatraa/deterministic-sim-tester/sim"
+	"github.com/mananbatraa/deterministic-sim-tester/sim/net"
 	"github.com/mananbatraa/deterministic-sim-tester/sim/rng"
 )
 
@@ -106,6 +108,71 @@ func TestChaosIsDeterministic(t *testing.T) {
 			t.Fatalf("seeds %d and %d produced the same execution", prev, seed)
 		}
 		seen[h] = seed
+	}
+}
+
+// partitioned repeats chaos on a simulated network that also loses, repeats
+// and reorders packets, with the client and the server cut off from each other
+// now and then, in one direction or both.
+func partitioned(s *sim.Sim) error {
+	if err := chaos(s); err != nil {
+		return err
+	}
+	n, ok := net.Of(s)
+	if !ok {
+		return errors.New("not running on a simulated network")
+	}
+	r := s.Rand("partitions")
+	shapes := [][]net.Link{{{From: 0, To: 1}}, {{From: 1, To: 0}}, net.Split([]sim.NodeID{0}, []sim.NodeID{1})}
+	for range 5 {
+		links := rng.Pick(r, shapes)
+		lasts := r.Duration(0, 2*time.Second)
+		s.At(r.Duration(0, 5*time.Second), "partition", func() {
+			id, err := n.Inject(net.Cut("partition", links))
+			if err != nil {
+				panic(err)
+			}
+			s.At(s.Now()+lasts, "heal", func() { n.Clear(id) })
+		})
+	}
+	return nil
+}
+
+func TestSurvivesPartitions(t *testing.T) {
+	network, err := net.New(net.Config{Default: net.Hostile()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var total net.LinkStats
+	for seed := range uint64(300) {
+		s, err := sim.New(sim.Config{Seed: seed, MaxTime: 10 * time.Minute, Network: network})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := partitioned(s); err != nil {
+			t.Fatal(err)
+		}
+		res := s.Run()
+		if res.Failure != nil {
+			t.Fatalf("seed %d: %v\n%s", seed, res.Failure, res.Failure.Stack)
+		}
+		if res.Reason != sim.StopIdle || s.Node(1).(*Client).Acked() != pings || s.Node(0).(*Server).Last() != pings {
+			t.Fatalf("seed %d: not finished, stopped by %v at %v", seed, res.Reason, res.Time)
+		}
+		n, _ := net.Of(s)
+		st := n.Stats()
+		total.Blocked += st.Blocked
+		total.CutInFlight += st.CutInFlight
+		total.Lost += st.Lost
+		total.Duplicated += st.Duplicated
+		total.Reordered += st.Reordered
+	}
+	// A test that never hits its faults proves nothing.
+	if total.Blocked == 0 || total.CutInFlight == 0 || total.Lost == 0 || total.Duplicated == 0 || total.Reordered == 0 {
+		t.Errorf("some fault never happened: %+v", total)
+	}
+	if _, err := sim.CheckDeterminism(sim.Config{Seed: 7, Network: network}, partitioned); err != nil {
+		t.Error(err)
 	}
 }
 
