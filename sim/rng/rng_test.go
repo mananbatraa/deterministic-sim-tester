@@ -35,17 +35,12 @@ func TestDifferentSeedsDiffer(t *testing.T) {
 // break every saved repro file, so it must be a deliberate, visible change.
 func TestGoldenValues(t *testing.T) {
 	r := New(0)
-	got := []uint64{r.Uint64(), r.Uint64(), r.Uint64()}
-	r2 := New(0)
-	for i, want := range got {
-		if v := r2.Uint64(); v != want {
-			t.Fatalf("value %d not reproducible", i)
+	// Reference output of xoshiro256** seeded with SplitMix64(0).
+	for i, want := range []uint64{0x99ec5f36cb75f2b4, 0xbf6e1f784956452a, 0x1a5f849d4933e6e0} {
+		if got := r.Uint64(); got != want {
+			t.Fatalf("value %d = %#x, want %#x", i, got, want)
 		}
 	}
-	if got[0] == 0 && got[1] == 0 {
-		t.Fatal("zero output from seed 0")
-	}
-	t.Logf("seed 0: %#x %#x %#x", got[0], got[1], got[2])
 }
 
 func TestForkIsIndependentOfParentPosition(t *testing.T) {
