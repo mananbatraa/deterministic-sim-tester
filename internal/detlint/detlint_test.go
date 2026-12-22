@@ -13,7 +13,8 @@ import (
 // enginePackages are the packages that run inside a native simulation,
 // relative to the module root.
 var enginePackages = []string{
-	"sim", "sim/net", "sim/rng", "trace", "internal/canon", "internal/eventq", "targets/pingpong",
+	"sim", "sim/clock", "sim/disk", "sim/net", "sim/rng", "trace",
+	"internal/canon", "internal/eventq", "internal/model", "targets/pingpong", "targets/wal",
 }
 
 func TestEngineIsClean(t *testing.T) {
