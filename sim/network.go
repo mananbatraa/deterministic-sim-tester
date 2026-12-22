@@ -16,6 +16,9 @@ type Packet struct {
 	From, To NodeID
 	// Msg is the payload. The network must not modify it.
 	Msg Message
+	// Size is the length in bytes of the message's canonical encoding, a
+	// stand-in for its size on the wire.
+	Size int
 }
 
 // Network decides the fate of every packet between two different nodes.
@@ -25,6 +28,23 @@ type Network interface {
 	// it. Negative delays count as zero. When the packet is lost, reason says
 	// why, for the trace.
 	Route(p Packet, buf []time.Duration) (delays []time.Duration, reason string)
+}
+
+// Admitter is an optional interface of a Network that decides again when a
+// packet arrives, for example because the cable was cut while it was on its
+// way. The engine asks once per copy, before it looks at whether the receiver
+// is up or paused.
+type Admitter interface {
+	// Admit reports whether p reaches its destination. If not, reason says
+	// why, for the trace.
+	Admit(p Packet) (ok bool, reason string)
+}
+
+// Attacher is an optional interface of a Network that needs the simulation it
+// belongs to, for example to trace the faults it injects.
+type Attacher interface {
+	// Attach is called once, before New returns.
+	Attach(s *Sim)
 }
 
 // NetworkFactory builds a run's network around its own random stream.

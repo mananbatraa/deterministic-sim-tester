@@ -40,6 +40,8 @@ const (
 	KindPersist                     // a node wrote stable storage
 	KindLog                         // a node logged a line
 	KindFailure                     // the run failed
+	KindFaultStart                  // a fault with a duration began
+	KindFaultEnd                    // that fault ended
 )
 
 var kindNames = [...]string{
@@ -48,6 +50,7 @@ var kindNames = [...]string{
 	KindTimerSet: "timer-set", KindTimerCancel: "timer-cancel", KindTimerFire: "timer-fire",
 	KindInvoke: "invoke", KindControl: "control", KindPersist: "persist",
 	KindLog: "log", KindFailure: "failure",
+	KindFaultStart: "fault-start", KindFaultEnd: "fault-end",
 }
 
 // String returns the kind's stable lower-case name.
@@ -73,7 +76,8 @@ type Event struct {
 	// have caused event b, a's value is smaller.
 	Lamport uint64
 	// Ref links related events: the message ID of a send and its deliveries
-	// or drops, the timer ID of a set, cancel or fire.
+	// or drops, the timer ID of a set, cancel or fire, the fault ID of a
+	// start and end.
 	Ref uint64
 	// Name is the message type, timer tag, action name or storage key.
 	Name string

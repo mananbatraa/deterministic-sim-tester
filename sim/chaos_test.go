@@ -79,6 +79,9 @@ func (n roughNet) Route(_ Packet, buf []time.Duration) ([]time.Duration, string)
 	return buf, "rough"
 }
 
+// Admit loses a few packets on arrival.
+func (n roughNet) Admit(Packet) (bool, string) { return !n.r.Chance(0.05), "rough landing" }
+
 func chaosConfig(seed uint64) Config {
 	return Config{
 		Seed: seed, MaxTime: 500 * time.Millisecond, MaxEvents: 50_000,
@@ -149,8 +152,8 @@ func TestSameSeedSameHashDifferentSeedDifferentHash(t *testing.T) {
 // accidental changes to event order, which would invalidate saved seeds.
 func TestGoldenHashes(t *testing.T) {
 	for seed, want := range map[uint64]string{
-		1: "3ac72304bf3a6c4d3e89df055cf3eb53",
-		2: "c1e2bcaef536cdfdae3a7e0ee951be9d",
+		1: "dcd8f52459d6169168b0587bb3b201f0",
+		2: "efbf8e06de18d787abff1b00dfdd58bb",
 	} {
 		if got := chaosRun(t, seed, nil).Hash.String(); got != want {
 			t.Errorf("seed %d: hash %s, want %s", seed, got, want)
@@ -222,7 +225,8 @@ func audit(events []trace.Event, s *Sim) error {
 			return fmt.Errorf("%v: time went backwards from %v", e, last)
 		}
 		last = e.At
-		ownEvent := e.Kind != trace.KindDrop && e.Kind != trace.KindControl && e.Kind != trace.KindFailure
+		ownEvent := e.Kind != trace.KindDrop && e.Kind != trace.KindControl && e.Kind != trace.KindFailure &&
+			e.Kind != trace.KindFaultStart && e.Kind != trace.KindFaultEnd
 		if ownEvent {
 			if e.Lamport <= lamport[e.Node] {
 				return fmt.Errorf("%v: Lamport clock did not advance from %d", e, lamport[e.Node])
@@ -261,7 +265,7 @@ func audit(events []trace.Event, s *Sim) error {
 				st.Dropped++
 			}
 			continue
-		case trace.KindControl:
+		case trace.KindControl, trace.KindFaultStart, trace.KindFaultEnd:
 			continue
 		}
 		if !up[e.Node] || paused[e.Node] {

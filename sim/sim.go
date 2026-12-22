@@ -127,6 +127,9 @@ type item struct {
 	digest  uint64
 	lamport uint64
 	ref     uint64
+	sentAt  time.Duration
+	size    int
+	arrived bool // passed the network, or never crossed it
 	name    string
 	invoke  func(Context, Node)
 	control func()
@@ -149,6 +152,7 @@ type Sim struct {
 	root    *rng.Rand
 	streams []stream
 	net     Network
+	admit   Admitter // net, if it implements Admitter
 	nodes   []*nodeState
 	checks  []check
 
@@ -159,10 +163,12 @@ type Sim struct {
 	lastMsg   uint64
 	lastTimer TimerID
 
-	active  *nodeCtx // context of the callback in progress
-	inEvent bool
-	failure *Failure
-	ended   StopReason // sticky end of the run, or StopNone
+	active    *nodeCtx // context of the callback in progress
+	inEvent   bool
+	failure   *Failure
+	faults    []activeFault // sorted by ID
+	lastFault FaultID
+	ended     StopReason // sticky end of the run, or StopNone
 
 	hasher   *trace.Hasher
 	traceSeq uint64
@@ -190,6 +196,10 @@ func New(cfg Config) (*Sim, error) {
 	s.net = cfg.Network(s.newStream("net"))
 	if s.net == nil {
 		return nil, errors.New("sim: Config.Network returned nil")
+	}
+	s.admit, _ = s.net.(Admitter)
+	if a, ok := s.net.(Attacher); ok {
+		a.Attach(s)
 	}
 	return s, nil
 }
@@ -279,6 +289,10 @@ func (s *Sim) StableValue(id NodeID, key string) ([]byte, bool) {
 
 // Now returns the virtual time since the start of the run.
 func (s *Sim) Now() time.Duration { return s.now }
+
+// Network returns the network that Config.Network built, for harness code
+// that changes its behaviour during the run.
+func (s *Sim) Network() Network { return s.net }
 
 // Seed returns the seed of the run.
 func (s *Sim) Seed() uint64 { return s.cfg.Seed }
@@ -470,7 +484,7 @@ func (s *Sim) send(n *nodeState, to NodeID, msg Message) {
 		s.misuse(n.id, "Send of a nil message")
 		return
 	}
-	digest, err := s.digest(msg)
+	digest, size, err := s.digest(msg)
 	if err != nil {
 		s.fail(&Failure{Kind: FailMisuse, Node: n.id, Err: err, Msg: fmt.Sprintf("Send of %T: %v", msg, err)})
 		return
@@ -483,12 +497,13 @@ func (s *Sim) send(n *nodeState, to NodeID, msg Message) {
 	it := item{
 		kind: itemMessage, node: dst, from: n.id, msg: msg,
 		digest: digest, lamport: n.lamport, ref: id, name: name,
+		sentAt: s.now, size: size, arrived: to == n.id,
 	}
 	if to == n.id {
 		s.push(0, it)
 		return
 	}
-	delays, reason := s.net.Route(Packet{ID: id, SentAt: s.now, From: n.id, To: to, Msg: msg}, s.delayBuf[:0])
+	delays, reason := s.net.Route(Packet{ID: id, SentAt: s.now, From: n.id, To: to, Msg: msg, Size: size}, s.delayBuf[:0])
 	s.delayBuf = delays
 	if len(delays) == 0 {
 		if reason == "" {
@@ -504,13 +519,14 @@ func (s *Sim) send(n *nodeState, to NodeID, msg Message) {
 	}
 }
 
-func (s *Sim) digest(msg Message) (uint64, error) {
+// digest returns the hash and the length of a message's canonical encoding.
+func (s *Sim) digest(msg Message) (sum uint64, size int, err error) {
 	b, err := canon.Append(s.encodeBuf[:0], msg)
 	s.encodeBuf = b
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	return canon.Hash64(b), nil
+	return canon.Hash64(b), len(b), nil
 }
 
 func (s *Sim) misuse(id NodeID, msg string) {

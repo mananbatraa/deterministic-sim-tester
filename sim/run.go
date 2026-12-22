@@ -214,6 +214,12 @@ func (s *Sim) dispatch(it item) {
 	}
 
 	n := it.node
+	if it.kind == itemMessage && !it.arrived {
+		it.arrived = true // a packet waiting for a paused node is not asked about again
+		if !s.admitted(it) {
+			return
+		}
+	}
 	if n.status != StatusUp {
 		s.dropAtNode(it, "node is "+n.status.String())
 		return
@@ -267,7 +273,7 @@ func (s *Sim) deliver(n *nodeState, it item) {
 	if !s.cfg.SkipMutationCheck {
 		// The payload encoded fine when it was sent, so an encoding error
 		// also means it changed.
-		if d, err := s.digest(it.msg); err != nil || d != it.digest {
+		if d, _, err := s.digest(it.msg); err != nil || d != it.digest {
 			s.fail(&Failure{
 				Kind: FailMutation, Node: n.id,
 				Msg: fmt.Sprintf("message %d (%s) from %v changed after it was sent; copy data that is still in use before sending it", it.ref, it.name, it.from),
@@ -280,6 +286,23 @@ func (s *Sim) deliver(n *nodeState, it item) {
 	s.emitNode(n, trace.Event{Kind: trace.KindDeliver, Peer: int(it.from), Ref: it.ref, Name: it.name, Digest: it.digest})
 	s.active = n.ctx
 	n.impl.Receive(n.ctx, it.from, it.msg)
+}
+
+// admitted asks the network whether an arriving packet gets through and
+// records the loss if it does not.
+func (s *Sim) admitted(it item) bool {
+	if s.admit == nil {
+		return true
+	}
+	ok, reason := s.admit.Admit(Packet{ID: it.ref, SentAt: it.sentAt, From: it.from, To: it.node.id, Msg: it.msg, Size: it.size})
+	if ok {
+		return true
+	}
+	if reason == "" {
+		reason = "lost"
+	}
+	s.dropAtNode(it, reason)
+	return false
 }
 
 // dropAtNode records a message or call that reached a node unable to take it.
