@@ -14,10 +14,47 @@ web viewer.
 > [PROGRESS.md](PROGRESS.md) for the build plan and
 > [docs/DESIGN.md](docs/DESIGN.md) for the architecture.
 
-## The core trick
+## What works today
+
+The native engine runs protocols written against a small actor API. This is a
+whole simulation (a tested example in
+[`sim/example_test.go`](sim/example_test.go)):
+
+```go
+s, err := sim.New(sim.Config{Seed: 42})
+// ...
+s.AddNode("echo", func(sim.NodeID) sim.Node { return echo{} })
+s.AddNode("caller", func(sim.NodeID) sim.Node { return &caller{} })
+s.At(90*time.Minute, "crash", func() { s.Crash(0) })
+s.At(95*time.Minute, "restart", func() { s.Restart(0) })
+res := s.Run() // hours of virtual time, almost no real time
+fmt.Println(res.Reason, res.Hash, res.Failure)
+```
+
+- Virtual time that jumps from event to event, with a total order on events.
+- Crash, restart, pause and resume; timers and memory die with a node, stable
+  storage survives.
+- Pluggable networks that can lose, delay, reorder and duplicate packets.
+- A SHA-256 hash of the whole execution. `sim.CheckDeterminism` runs a setup
+  twice and shows the first event that differs.
+- Failures for panics, broken assertions and invariants, livelocks, and
+  messages that change after they were sent.
+
+[`targets/pingpong`](targets/pingpong/pingpong.go) is the tutorial protocol:
+exactly-once pings through loss, duplication and crashes, checked over 300
+seeds.
+
+In the token-ring benchmark the engine handles about 2 million events per
+second on one core of a cloud VM (`go test -bench . ./sim`).
+
+Still to come: realistic network, disk and clock faults, fault plans, the
+linearizability checker, the CLI, the shrinker, the WebAssembly engine for
+real services, and the viewer.
+
+## Running real Go services
 
 Real Go services use goroutines, timers and `time.Now`, which makes them
-nondeterministic. `dst` compiles them to WebAssembly (`GOOS=wasip1`) and runs
+nondeterministic. The second engine will compile them to WebAssembly (`GOOS=wasip1`) and run
 them under [wazero](https://wazero.io) with a virtual clock: Go on wasm is
 single threaded, randomness comes from the seed, and when every goroutine is
 blocked the host jumps the clock straight to the next timer.

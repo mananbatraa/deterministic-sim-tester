@@ -49,20 +49,47 @@ engines that solve this in different ways.
 Protocols are written against a small actor API. The engine owns the only
 event loop:
 
-```
+```go
 type Node interface {
-    Start(ctx Context)                 // boot or reboot after a crash
+    Start(ctx Context)                              // every boot, first or after a crash
     Receive(ctx Context, from NodeID, msg Message)
-    Timer(ctx Context, id TimerID)
+    Timer(ctx Context, id TimerID, tag string)
 }
 ```
 
-`Context` exposes `Now()`, `Send()`, `SetTimer()`, `Disk()`, `Rand()` and
-`Buggify()`. Every event (message delivery, timer firing, fault, client op)
-is an entry in one priority queue ordered by `(virtual time, sequence
-number)`, so ties break deterministically. There are no goroutines inside a
-simulation, which makes this engine extremely fast (target: >100k events/s
-per core) and lets a seed sweep run one simulation per core in parallel.
+`Context` exposes `Now`, `Send`, `SetTimer`, `CancelTimer`, `Rand`, `Stable`
+(idealised durable storage), `Logf` and `Failf`. Later milestones add a
+realistic `Disk` and `Buggify`. Every event (boot, message delivery, timer,
+call into a node, scheduled harness action) is an entry in one priority queue
+ordered by `(virtual time, sequence number)`, so ties break
+deterministically. There are no goroutines inside a simulation, so a seed
+sweep can run one simulation per core in parallel.
+
+How the kernel behaves where it matters:
+
+- **Crash** discards the `Node` value, its timers and its pending boot. The
+  node's factory builds a new value on restart. Stable storage survives.
+  Packets in flight to and from the node stay in flight, and one that arrives
+  while the node is down is dropped. A crash in the middle of a callback
+  discards the effects of the rest of that callback.
+- **Restart** is its own event, so node callbacks never nest.
+- **Pause** models a long GC or a suspended VM: state is kept, everything that
+  comes due waits, and `Resume` releases it in order.
+- **Timers** are removed from the queue when cancelled. They neither linger
+  nor pull the clock forward.
+- **Messages** are passed by reference. The engine hashes a canonical
+  encoding (`internal/canon`) at send and again at delivery, so a message that
+  changes in flight (shared memory a real network would not have) fails the
+  run.
+- **Failures** never panic out of the engine. A node panic, a broken assertion
+  or invariant, a leaked `Context` and a livelock each end the run with a
+  typed `Failure`.
+- **Networks** implement `Route(packet) -> delays`: none loses the packet, one
+  delivers it, several duplicate it.
+
+The trace hash is SHA-256 over every trace event, plus how many values each
+random stream produced. `CheckDeterminism` runs a setup twice and reports the
+first event where the runs differ.
 
 ### Engine 2: WebAssembly engine (`wasm/`) for real Go code
 
@@ -100,7 +127,7 @@ layer only. Adding a clock seam to raft-kv-store is part of the plan.
 
 | Package | Responsibility |
 |---|---|
-| `sim/rng` | Seeded PRNG (PCG/SplitMix), forkable streams per subsystem so adding a fault type does not perturb the workload stream |
+| `sim/rng` | Seeded PRNG (xoshiro256**, seeded by SplitMix64), forkable streams per subsystem so adding a fault type does not perturb the workload stream |
 | `sim` | Virtual clock, event queue, actor engine, crash/restart, run loop, budgets (max time, max events) |
 | `sim/net` | Simulated network: latency models, loss, duplication, reordering, partitions, bandwidth, per-link state |
 | `sim/disk` | Simulated disk: page cache vs durable state, fsync, crash drops unsynced data, torn writes at sector granularity, bit flips, ENOSPC, latency |
@@ -109,7 +136,11 @@ layer only. Adding a clock seam to raft-kv-store is part of the plan.
 | `history` | Client operation history (invoke/ok/fail/info), models (register, KV, CAS, queue) |
 | `lincheck` | Linearizability checker: Wing-Gong-Lowe search with memoization, per-key partitioning (P-compositionality), counterexample extraction; cross-checked against porcupine in tests |
 | `invariant` | Online invariant checks evaluated after every event |
-| `trace` | Structured trace of every event (JSONL), Lamport clocks, trace hash for determinism checks |
+| `trace` | Structured trace of every event with Lamport clocks, trace hash, first-divergence comparison; JSONL output comes with the CLI |
+| `internal/eventq` | Pending-event queue: total order by (time, sequence), O(log n) removal by handle |
+| `internal/canon` | Canonical bytes of any Go value, for payload digests |
+| `internal/detlint` | Type-aware lint that keeps nondeterminism out of the engine |
+| `targets/pingpong` | Tutorial protocol: exactly-once pings over a bad network with crashes |
 | `shrink` | Delta debugging (ddmin) over fault schedule and workload, plus time compression of the schedule; every candidate is a full deterministic replay |
 | `wasm` | wazero host: virtual clock/sleep/rand, host-call bridge for network, disk, history and trace |
 | `guest` | SDK linked into wasm targets: simulated `net.Listener`/`net.Conn`, file storage, client workload hooks |
@@ -139,7 +170,8 @@ flowchart LR
 ## Determinism rules (enforced)
 
 - No goroutines, `time`, `math/rand` global or map iteration inside the
-  native engine's hot path (a lint test greps for them).
+  native engine. `internal/detlint` type-checks the engine packages in a test
+  and fails on any of them; an exception needs `//dst:allow <reason>`.
 - Every random choice draws from a named stream forked from the seed.
 - The trace hash covers every event; `dst run --check-determinism` runs each
   seed twice and fails on any difference. CI runs it on a seed sample.

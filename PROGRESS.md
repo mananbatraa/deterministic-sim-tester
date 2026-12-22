@@ -25,15 +25,30 @@ Handoff file between build runs. Read docs/DESIGN.md first.
 
 ## Status
 
-- Run 0 (Dec 21): see bottom.
 - Run 0 (Dec 21): repo created; docs/DESIGN.md (architecture, two engines, determinism rules, shrinking, oracles); this schedule; CI (gofmt, vet, `go test -race`, golangci-lint v2); `sim/rng` (xoshiro256** + SplitMix64, named forks independent of parent position, Lemire bounded ints, durations, exp latency, Read) with 12 tests; `internal/spike` proving the wasm engine idea (same seed => same output; 10.7 s virtual in ~0.1 s wall) with a test that builds the wasip1 guest. All tests pass.
+- Run 1 (Dec 22 12:50): milestone done. `sim` kernel (event loop, node lifecycle with crash/restart/pause/resume, timers, stable storage, pluggable `Network`, `At`/`Invoke`/`AfterEvent` harness hooks, budgets, livelock and in-flight mutation detection, typed `Failure`, `CheckDeterminism`), `trace` (events, Lamport clocks, SHA-256 hash, `Compare`), `internal/eventq`, `internal/canon`, `internal/detlint`, `targets/pingpong`. The rng golden test now pins real values (it compared the generator with itself before). About 2.2M events/s in the token-ring benchmark. 85 tests (145 with subtests) pass under -race, lint clean. Twelve deliberate engine bugs were injected by hand; two survived at first and got tests.
 
-## Next (run 1)
+Nothing unfinished.
 
-Build `sim`: virtual clock, (time, seq) event heap, actor `Node` API (Start/Receive/Timer), `Context` (Now, Send, SetTimer, CancelTimer, Rand, Log), crash/restart (drop volatile state, keep disk), run budgets, trace events + trace hash, determinism tests (same seed => same hash; GOMAXPROCS independence), a ping-pong example protocol.
+## Next (run 2)
+
+Build `sim/net` as a `sim.NetworkFactory`. `sim.UniformLatency` is the model to follow.
+
+- Latency models (uniform, exponential tail, per-link base latency), loss, duplication, reordering, bandwidth, all per directed link with a default.
+- Partitions: full split, asymmetric (one direction), bridge (one node sees both halves), isolate one node, heal. Return a clear drop reason from `Route`; it lands in the trace.
+- Decide what happens to packets already in flight when a partition starts. `Route` only runs at send time. To cut them, add an optional interface in `sim` that `deliver` consults (for example `Admit(p Packet) (reason string)`), and trace the drop.
+- Partition changes should be traced. `s.At(..., name, fn)` already emits a control event; a public way to emit a named fault event would serve run 4 and the viewer better.
+- Fork one stream per link from the "net" stream so that traffic on one link does not shift another. Note `Sim.Hash` counts draws of the streams the kernel created only; forks of "net" are invisible to it, so either expose a draw count or accept that the trace covers it.
+- Add the package to `enginePackages` in `internal/detlint/detlint_test.go` (a test fails until you do).
+- Tests: same seed same hash, statistics of loss and latency, a partition matrix table, conservation (reuse the idea of `audit` in `sim/chaos_test.go`), and pingpong over the new network.
+
+Later runs: run 3 needs `Context.Now` and timer delays to go through a per-node clock (`nodeCtx.Now`, `nodeCtx.SetTimer`), and a crash hook for the disk in `Sim.Crash`.
 
 ## Notes for runs
 
 - Commit author: Manan Batra <159144232+mananbatraa@users.noreply.github.com> (git config in the clone).
 - Target repos: raft-kv-store exposes `raft` (Transport + Storage interfaces) publicly but calls time.Now directly; distributed-cache keeps everything under `internal/` and calls net.Listen / net.Dialer directly, so its harness must live in that repo or it needs a seam PR (listener/dialer hooks in node.Config).
 - go.mod says go 1.25.0 (wazero v1.12 needs it). distributed-cache is go 1.26.
+- Golden hashes in `sim/chaos_test.go` and `trace/trace_test.go` pin event order and encoding. If a deliberate engine change moves them, update them in the same commit and say why.
+- Keep test protocols subcritical: a node that sends more than one message per message received grows until the event budget and makes the suite crawl.
+- Lint locally with golangci-lint 2.14 (`/usr/local/bin`). Version 2.6 built with Go 1.27 cannot read Go 1.27 export data; CI uses 2.6 with Go 1.25 and is fine.
