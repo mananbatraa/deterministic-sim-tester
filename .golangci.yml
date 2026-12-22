@@ -6,6 +6,11 @@ linters:
     - misspell
     - unconvert
     - revive
+  exclusions:
+    rules:
+      # These tests drive a disk by hand and check the outcome instead.
+      - path: sim/disk/(disk|audit)_test\.go
+        linters: [errcheck]
   settings:
     revive:
       rules:
