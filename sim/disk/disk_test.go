@@ -747,19 +747,19 @@ func TestCrashFreesTheDisk(t *testing.T) {
 func TestDamageVariesWithinARun(t *testing.T) {
 	crashes, failures := map[string]bool{}, map[string]bool{}
 	r := newRig(t, 1, Config{SectorSize: 1})
-	r.create("a", "")
+	r.create("a", "........")
 	r.mustSync("a", "")
 	for range 20 {
-		r.do(func(d sim.Disk) { d.Truncate("a", 0) })
+		r.do(func(d sim.Disk) { d.WriteAt("a", []byte("........"), 0) })
 		r.mustSync("a")
-		r.do(func(d sim.Disk) { d.Append("a", []byte("abcdefgh")) })
+		r.do(func(d sim.Disk) { d.WriteAt("a", []byte("abcdefgh"), 0) })
 		r.powerCycle()
 		b, _ := r.disks.Durable(0, "a")
 		crashes[string(b)] = true
 
-		r.do(func(d sim.Disk) { d.Truncate("a", 0) })
+		r.do(func(d sim.Disk) { d.WriteAt("a", []byte("........"), 0) })
 		r.mustSync("a")
-		r.do(func(d sim.Disk) { d.Append("a", []byte("abcdefgh")) })
+		r.do(func(d sim.Disk) { d.WriteAt("a", []byte("abcdefgh"), 0) })
 		id := r.inject(Fault{SyncError: 1})
 		r.sync("a")
 		r.disks.Clear(id)
