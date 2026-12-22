@@ -309,35 +309,6 @@ func TestBandwidth(t *testing.T) {
 	}
 }
 
-func TestTransmission(t *testing.T) {
-	for _, tt := range []struct {
-		size uint64
-		bw   int64
-		want time.Duration
-	}{
-		{0, 1, 0},
-		{1, 1, time.Second},
-		{1, 3, 333333334}, // rounded up
-		{1500, 125_000_000, 12 * time.Microsecond},
-		{9_223_372_036, 1, 9_223_372_036 * time.Second}, // the longest that fits
-		{9_223_372_037, 1, math.MaxInt64},
-		{18_446_744_074, 1, math.MaxInt64}, // needs more than 64 bits
-		{math.MaxInt64, 1, math.MaxInt64},
-		{math.MaxInt64, math.MaxInt64, time.Second},
-	} {
-		if got := transmission(tt.size, tt.bw); got != tt.want {
-			t.Errorf("transmission(%d, %d) = %d, want %d", tt.size, tt.bw, got, tt.want)
-		}
-	}
-}
-
-func TestUniformIncludesBothEnds(t *testing.T) {
-	if lo, hi := uniform(0, 5), uniform(math.MaxUint64, 5); lo != 0 || hi != 5 {
-		t.Errorf("range [%d, %d], want [0, 5]", lo, hi)
-	}
-}
-
-// Two decisions about one packet must not share a random value.
 func TestDecisionsAreIndependent(t *testing.T) {
 	const n = 50_000
 	_, nw, _ := build(t, 12, 2, Config{Default: LinkConfig{Duplicate: 0.5, Reorder: 0.5}})

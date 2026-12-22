@@ -3,11 +3,11 @@ package net
 import (
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/mananbatraa/deterministic-sim-tester/internal/model"
 	"github.com/mananbatraa/deterministic-sim-tester/sim"
 )
 
@@ -64,13 +64,13 @@ func (f *Fault) validate(nodes int) error {
 	}
 	err := errors.Join(
 		linkErr,
-		notNegative("Delay", f.Delay),
-		notNegative("Jitter", f.Jitter),
-		probability("Loss", f.Loss),
-		probability("Duplicate", f.Duplicate),
-		probability("Reorder", f.Reorder),
-		notNegative("ReorderDelay", f.ReorderDelay),
-		notNegative("Bandwidth", f.Bandwidth),
+		model.NotNegative("Delay", f.Delay),
+		model.NotNegative("Jitter", f.Jitter),
+		model.Probability("Loss", f.Loss),
+		model.Probability("Duplicate", f.Duplicate),
+		model.Probability("Reorder", f.Reorder),
+		model.NotNegative("ReorderDelay", f.ReorderDelay),
+		model.NotNegative("Bandwidth", f.Bandwidth),
 	)
 	if err == nil && f.effects() == "" {
 		err = errors.New("the fault has no effect")
@@ -117,34 +117,15 @@ func (f *Fault) applyTo(c *condition) {
 			c.cut = "cut in flight by " + f.Name
 		}
 	}
-	c.Latency.Base = addTime(c.Latency.Base, f.Delay)
-	c.Latency.Jitter = addTime(c.Latency.Jitter, f.Jitter)
-	c.Loss = either(c.Loss, f.Loss)
-	c.Duplicate = either(c.Duplicate, f.Duplicate)
-	c.Reorder = either(c.Reorder, f.Reorder)
+	c.Latency.Base = model.AddTime(c.Latency.Base, f.Delay)
+	c.Latency.Jitter = model.AddTime(c.Latency.Jitter, f.Jitter)
+	c.Loss = model.Either(c.Loss, f.Loss)
+	c.Duplicate = model.Either(c.Duplicate, f.Duplicate)
+	c.Reorder = model.Either(c.Reorder, f.Reorder)
 	c.ReorderDelay = max(c.ReorderDelay, f.ReorderDelay)
 	if f.Bandwidth > 0 && (c.Bandwidth == 0 || f.Bandwidth < c.Bandwidth) {
 		c.Bandwidth = f.Bandwidth
 	}
-}
-
-// either returns the probability that at least one of two independent events
-// happens.
-func either(p, q float64) float64 {
-	if p == 0 || q == 0 {
-		return p + q // exact, where the formula would round
-	}
-	// The conversion forbids fused multiply-add, which rounds differently on
-	// the platforms that have it.
-	return 1 - float64((1-p)*(1-q))
-}
-
-// addTime adds two durations that are not negative, saturating.
-func addTime(a, b time.Duration) time.Duration {
-	if a > math.MaxInt64-b {
-		return math.MaxInt64
-	}
-	return a + b
 }
 
 type activeFault struct {

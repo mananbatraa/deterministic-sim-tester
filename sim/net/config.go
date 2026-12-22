@@ -3,35 +3,15 @@ package net
 import (
 	"errors"
 	"fmt"
-	"math"
 	"time"
+
+	"github.com/mananbatraa/deterministic-sim-tester/internal/model"
 )
 
-// Latency describes how long packets travel: Base, plus a uniformly random
-// part of Jitter, plus, for a TailChance fraction of packets, an exponential
-// delay with mean TailMean.
-type Latency struct {
-	// Base is the minimum.
-	Base time.Duration
-	// Jitter is the width of the uniform part.
-	Jitter time.Duration
-	// TailChance is the probability of a slow packet.
-	TailChance float64
-	// TailMean is the mean extra delay of a slow packet.
-	TailMean time.Duration
-	// TailMax caps the extra delay of a slow packet. Zero means no cap.
-	TailMax time.Duration
-}
-
-func (l Latency) validate() error {
-	return errors.Join(
-		notNegative("Latency.Base", l.Base),
-		notNegative("Latency.Jitter", l.Jitter),
-		probability("Latency.TailChance", l.TailChance),
-		notNegative("Latency.TailMean", l.TailMean),
-		notNegative("Latency.TailMax", l.TailMax),
-	)
-}
+// Latency describes how long packets travel: Base, plus a uniformly random part
+// of Jitter, plus, for a TailChance fraction of packets, an exponential delay
+// with mean TailMean and at most TailMax.
+type Latency = model.Latency
 
 // Burst describes loss that comes in bursts, as the Gilbert-Elliott model: the
 // link is either good or bad, and may change before each packet. The zero
@@ -48,9 +28,9 @@ type Burst struct {
 
 func (b Burst) validate() error {
 	err := errors.Join(
-		probability("Burst.Enter", b.Enter),
-		probability("Burst.Exit", b.Exit),
-		probability("Burst.Loss", b.Loss),
+		model.Probability("Burst.Enter", b.Enter),
+		model.Probability("Burst.Exit", b.Exit),
+		model.Probability("Burst.Loss", b.Loss),
 	)
 	if err == nil && b.Enter > 0 && b.Exit == 0 {
 		err = errors.New("Burst.Exit is 0, so a burst would never end")
@@ -96,14 +76,14 @@ type LinkConfig struct {
 
 func (c LinkConfig) validate() error {
 	return errors.Join(
-		c.Latency.validate(),
-		probability("Loss", c.Loss),
+		c.Latency.Validate(),
+		model.Probability("Loss", c.Loss),
 		c.Burst.validate(),
-		probability("Duplicate", c.Duplicate),
-		probability("Reorder", c.Reorder),
-		notNegative("ReorderDelay", c.ReorderDelay),
-		notNegative("Bandwidth", c.Bandwidth),
-		notNegative("QueueLimit", c.QueueLimit),
+		model.Probability("Duplicate", c.Duplicate),
+		model.Probability("Reorder", c.Reorder),
+		model.NotNegative("ReorderDelay", c.ReorderDelay),
+		model.NotNegative("Bandwidth", c.Bandwidth),
+		model.NotNegative("QueueLimit", c.QueueLimit),
 	)
 }
 
@@ -170,18 +150,4 @@ func Hostile() LinkConfig {
 		Duplicate: 0.1,
 		Reorder:   0.1, ReorderDelay: 200 * time.Millisecond,
 	}
-}
-
-func probability(name string, p float64) error {
-	if math.IsNaN(p) || p < 0 || p > 1 {
-		return fmt.Errorf("%s is %v, want a probability between 0 and 1", name, p)
-	}
-	return nil
-}
-
-func notNegative[T ~int64](name string, v T) error {
-	if v < 0 {
-		return fmt.Errorf("%s is negative: %v", name, v)
-	}
-	return nil
 }

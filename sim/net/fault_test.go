@@ -161,14 +161,6 @@ func TestEffectsAddUp(t *testing.T) {
 	}
 }
 
-func TestEither(t *testing.T) {
-	for _, tt := range [][3]float64{{0, 0, 0}, {0.1, 0, 0.1}, {0, 0.1, 0.1}, {1, 0.5, 1}, {1, 1, 1}, {0.5, 0.5, 0.75}} {
-		if got := either(tt[0], tt[1]); got != tt[2] {
-			t.Errorf("either(%v, %v) = %v, want %v", tt[0], tt[1], got, tt[2])
-		}
-	}
-}
-
 // inFlightRun has node 1 send to node 0 at the given times over a link that
 // takes 10 ms, and returns what became of the packets.
 func inFlightRun(t *testing.T, sendAt []time.Duration, faults func(s *sim.Sim, n *Network)) (*Network, []trace.Event) {

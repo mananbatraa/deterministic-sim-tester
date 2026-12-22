@@ -2,11 +2,10 @@ package net
 
 import (
 	"fmt"
-	"math"
-	"math/bits"
 	"slices"
 	"time"
 
+	"github.com/mananbatraa/deterministic-sim-tester/internal/model"
 	"github.com/mananbatraa/deterministic-sim-tester/sim"
 	"github.com/mananbatraa/deterministic-sim-tester/sim/rng"
 )
@@ -181,11 +180,9 @@ const (
 	diceDuplicate
 	diceReorder
 	diceReorderDelay
-	diceLatency                                 // latencyDice values for the first copy
-	diceCopyLatency = diceLatency + latencyDice // and for the second
-	diceCount       = diceCopyLatency + latencyDice
-
-	latencyDice = 3
+	diceLatency                                       // model.LatencyDice values for the first copy
+	diceCopyLatency = diceLatency + model.LatencyDice // and for the second
+	diceCount       = diceCopyLatency + model.LatencyDice
 )
 
 // Route implements sim.Network.
@@ -201,9 +198,9 @@ func (n *Network) Route(p sim.Packet, buf []time.Duration) ([]time.Duration, str
 	// The weather changes with every packet, even one that never gets to see
 	// it because the link is cut.
 	if l.bad {
-		l.bad = !chance(dice[diceBurst], c.Burst.Exit)
+		l.bad = !model.Chance(dice[diceBurst], c.Burst.Exit)
 	} else {
-		l.bad = chance(dice[diceBurst], c.Burst.Enter)
+		l.bad = model.Chance(dice[diceBurst], c.Burst.Enter)
 	}
 	if c.blocked != "" {
 		l.stats.Blocked++
@@ -218,33 +215,33 @@ func (n *Network) Route(p sim.Packet, buf []time.Duration) ([]time.Duration, str
 			l.stats.Overflowed++
 			return buf, "queue full"
 		}
-		depart = addTime(start, transmission(uint64(p.Size), c.Bandwidth))
+		depart = model.AddTime(start, model.Transmission(uint64(p.Size), c.Bandwidth))
 		l.busyUntil = depart
 	}
 
-	if l.bad && chance(dice[diceBurstLoss], c.Burst.Loss) {
+	if l.bad && model.Chance(dice[diceBurstLoss], c.Burst.Loss) {
 		l.stats.Lost++
 		return buf, "lost in a burst"
 	}
-	if chance(dice[diceLoss], c.Loss) {
+	if model.Chance(dice[diceLoss], c.Loss) {
 		l.stats.Lost++
 		return buf, "lost at random"
 	}
 
-	arrive := addTime(depart, c.Latency.sample(dice[diceLatency:]))
+	arrive := model.AddTime(depart, c.Latency.Sample(dice[diceLatency:]))
 	if c.Ordered {
 		arrive = max(arrive, l.last)
 	}
-	if chance(dice[diceReorder], c.Reorder) {
+	if model.Chance(dice[diceReorder], c.Reorder) {
 		l.stats.Reordered++
-		arrive = addTime(arrive, uniform(dice[diceReorderDelay], c.ReorderDelay))
+		arrive = model.AddTime(arrive, model.Uniform(dice[diceReorderDelay], c.ReorderDelay))
 	} else if c.Ordered {
 		l.last = arrive
 	}
 	buf = append(buf, arrive-now)
-	if chance(dice[diceDuplicate], c.Duplicate) {
+	if model.Chance(dice[diceDuplicate], c.Duplicate) {
 		l.stats.Duplicated++
-		buf = append(buf, addTime(arrive, c.Latency.sample(dice[diceCopyLatency:]))-now)
+		buf = append(buf, model.AddTime(arrive, c.Latency.Sample(dice[diceCopyLatency:]))-now)
 	}
 	return buf, ""
 }
@@ -261,40 +258,4 @@ func (n *Network) Admit(p sim.Packet) (ok bool, reason string) {
 	}
 	l.stats.CutInFlight++
 	return false, l.cond.cut
-}
-
-// sample turns latencyDice random values into a travel time.
-func (l *Latency) sample(dice []uint64) time.Duration {
-	d := addTime(l.Base, uniform(dice[0], l.Jitter))
-	if chance(dice[1], l.TailChance) {
-		d = addTime(d, rng.Exp(dice[2], l.TailMean, l.TailMax))
-	}
-	return d
-}
-
-// chance maps random bits to true with probability p.
-func chance(v uint64, p float64) bool { return float64(v>>11)/(1<<53) < p }
-
-// uniform maps random bits to a duration in [0, d].
-func uniform(v uint64, d time.Duration) time.Duration {
-	hi, _ := bits.Mul64(v, uint64(d)+1)
-	return time.Duration(hi)
-}
-
-// transmission returns how long a link with the given bandwidth takes to push
-// out size bytes, rounded up.
-func transmission(size uint64, bandwidth int64) time.Duration {
-	hi, lo := bits.Mul64(size, uint64(time.Second))
-	bw := uint64(bandwidth)
-	if hi >= bw {
-		return math.MaxInt64
-	}
-	q, rem := bits.Div64(hi, lo, bw)
-	if rem > 0 {
-		q++
-	}
-	if q > math.MaxInt64 {
-		return math.MaxInt64
-	}
-	return time.Duration(q)
 }
