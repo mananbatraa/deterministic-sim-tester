@@ -128,14 +128,56 @@ func (r *Rand) Duration(lo, hi time.Duration) time.Duration {
 }
 
 // ExpDuration returns an exponentially distributed duration with the given
-// mean, capped at max (if max > 0). Network latency tails use it.
-func (r *Rand) ExpDuration(mean, max time.Duration) time.Duration {
-	u := r.Float64()
-	d := time.Duration(-math.Log(1-u) * float64(mean))
-	if max > 0 && d > max {
-		d = max
+// mean, capped at limit (if limit > 0). It always draws one value.
+func (r *Rand) ExpDuration(mean, limit time.Duration) time.Duration {
+	return Exp(r.Uint64(), mean, limit)
+}
+
+// Exp maps 64 uniformly random bits to an exponentially distributed duration
+// with the given mean, capped at limit (if limit > 0). A mean of zero or less
+// yields zero.
+//
+// It works in integers because math.Log does not return the same bits on
+// every platform: amd64 has its own assembly version, and on arm64 the
+// compiler fuses multiplications and additions. A difference in the last bit
+// would be enough to make a seed replay differently on another machine.
+func Exp(bits64 uint64, mean, limit time.Duration) time.Duration {
+	if mean <= 0 {
+		return 0
+	}
+	// ln2 is the natural logarithm of 2 with 64 fractional bits.
+	const ln2 = 0xb17217f7d1cf79ab
+	// -ln(u) for u = bits64 / 2^64 has 56 fractional bits after this.
+	n, _ := bits.Mul64(negLog2(bits64)<<16, ln2)
+	hi, lo := bits.Mul64(uint64(mean), n)
+	d := time.Duration(math.MaxInt64)
+	if hi < 1<<55 {
+		d = time.Duration(hi<<8 | lo>>56)
+	}
+	if limit > 0 && d > limit {
+		d = limit
 	}
 	return d
+}
+
+// negLog2 returns -log2(x / 2^64) with 40 fractional bits. Zero counts as
+// one, so the result is at most 64.
+func negLog2(x uint64) uint64 {
+	const fracBits = 40
+	x = max(x, 1)
+	lz := bits.LeadingZeros64(x)
+	m := x << lz // the mantissa, in [1, 2) with 63 fractional bits
+	var frac uint64
+	for range fracBits {
+		// Squaring the mantissa doubles its logarithm, which moves the next
+		// binary digit in front of the point.
+		hi, lo := bits.Mul64(m, m)
+		carry := hi >> 63 // the square is 2 or more
+		frac = frac<<1 | carry
+		// Without a branch, because it would be mispredicted half the time.
+		m = hi<<(carry^1) | lo>>63&(carry^1)
+	}
+	return uint64(lz+1)<<fracBits - frac
 }
 
 // Shuffle permutes n elements using swap (Fisher-Yates).

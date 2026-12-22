@@ -149,8 +149,8 @@ func TestSameSeedSameHashDifferentSeedDifferentHash(t *testing.T) {
 // accidental changes to event order, which would invalidate saved seeds.
 func TestGoldenHashes(t *testing.T) {
 	for seed, want := range map[uint64]string{
-		1: "6258bd82e69e8ce44ed5d9fdf8f5ad7d",
-		2: "1f799a69fb372d95b6fa340b23e13208",
+		1: "3ac72304bf3a6c4d3e89df055cf3eb53",
+		2: "c1e2bcaef536cdfdae3a7e0ee951be9d",
 	} {
 		if got := chaosRun(t, seed, nil).Hash.String(); got != want {
 			t.Errorf("seed %d: hash %s, want %s", seed, got, want)

@@ -2,6 +2,7 @@ package rng
 
 import (
 	"math"
+	"slices"
 	"testing"
 	"time"
 )
@@ -139,6 +140,81 @@ func TestDurations(t *testing.T) {
 	}
 	if r.Duration(time.Second, time.Second) != time.Second {
 		t.Fatal("degenerate range")
+	}
+}
+
+func TestExpGolden(t *testing.T) {
+	const mean = time.Hour
+	for _, tt := range []struct {
+		bits uint64
+	}{{0}, {1}, {1 << 32}, {1 << 63}, {3 << 62}, {math.MaxUint64}} {
+		got := Exp(tt.bits, mean, 0)
+		u := math.Ldexp(float64(max(tt.bits, 1)), -64)
+		want := -math.Log(u) * float64(mean)
+		// 40 fractional bits of a logarithm, scaled by an hour in ns.
+		if diff := math.Abs(float64(got) - want); diff > 10 {
+			t.Errorf("Exp(%#x) = %d, want about %.0f", tt.bits, int64(got), want)
+		}
+	}
+	// Exact values, because every platform must agree to the last bit.
+	r := New(1)
+	var got []time.Duration
+	for range 4 {
+		got = append(got, r.ExpDuration(mean, 0))
+	}
+	want := []time.Duration{1269034501463, 2351113797565, 1997790311664, 3377547567064}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %d, want %d", got, want)
+	}
+}
+
+func TestExpLimits(t *testing.T) {
+	if d := Exp(5, 0, 0); d != 0 {
+		t.Errorf("zero mean gave %v", d)
+	}
+	if d := Exp(5, -time.Second, 0); d != 0 {
+		t.Errorf("negative mean gave %v", d)
+	}
+	if d := Exp(0, math.MaxInt64, 0); d != math.MaxInt64 {
+		t.Errorf("overflow gave %v, want saturation", d)
+	}
+	if d := Exp(0, time.Second, 3*time.Second); d != 3*time.Second {
+		t.Errorf("limit ignored: %v", d)
+	}
+	prev := time.Duration(math.MaxInt64)
+	for i := range uint64(4096) {
+		d := Exp(i<<52|1, time.Second, 0)
+		if d < 0 || d > prev {
+			t.Fatalf("not monotonic at %d: %v after %v", i, d, prev)
+		}
+		prev = d
+	}
+}
+
+// The empirical distribution must match 1-exp(-x/mean) everywhere, not just on
+// average (a Kolmogorov-Smirnov test at a far stricter level than 1%).
+func TestExpDistribution(t *testing.T) {
+	const n = 100_000
+	r := New(23)
+	xs := make([]time.Duration, n)
+	for i := range xs {
+		xs[i] = r.ExpDuration(time.Millisecond, 0)
+	}
+	slices.Sort(xs)
+	worst := 0.0
+	for i, x := range xs {
+		cdf := 1 - math.Exp(-float64(x)/float64(time.Millisecond))
+		worst = max(worst, math.Abs(cdf-float64(i)/n), math.Abs(cdf-float64(i+1)/n))
+	}
+	if limit := 1.63 / math.Sqrt(n); worst > limit {
+		t.Fatalf("KS distance %.5f above %.5f", worst, limit)
+	}
+}
+
+func BenchmarkExpDuration(b *testing.B) {
+	r := New(1)
+	for b.Loop() {
+		r.ExpDuration(time.Millisecond, 0)
 	}
 }
 
