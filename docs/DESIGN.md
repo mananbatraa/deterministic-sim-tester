@@ -57,9 +57,9 @@ type Node interface {
 }
 ```
 
-`Context` exposes `Now`, `Send`, `SetTimer`, `CancelTimer`, `Rand`, `Stable`
-(idealised durable storage), `Logf` and `Failf`. Later milestones add a
-realistic `Disk` and `Buggify`. Every event (boot, message delivery, timer,
+`Context` exposes `Now`, `Wall`, `Send`, `SetTimer`, `CancelTimer`, `Rand`,
+`Stable` (idealised durable storage), `Disk` (a realistic file system), `Logf`
+and `Failf`. A later milestone adds `Buggify`. Every event (boot, message delivery, timer,
 call into a node, scheduled harness action) is an entry in one priority queue
 ordered by `(virtual time, sequence number)`, so ties break
 deterministically. There are no goroutines inside a simulation, so a seed
@@ -72,6 +72,8 @@ How the kernel behaves where it matters:
   Packets in flight to and from the node stay in flight, and one that arrives
   while the node is down is dropped. A crash in the middle of a callback
   discards the effects of the rest of that callback.
+- **Kill** ends the process but not the machine: like a crash, except that
+  unsynced data survives in the page cache of the disk.
 - **Restart** is its own event, so node callbacks never nest.
 - **Pause** models a long GC or a suspended VM: state is kept, everything that
   comes due waits, and `Resume` releases it in order.
@@ -122,6 +124,60 @@ on the seed, the link and k alone, so removing one fault from a schedule does
 not reshuffle the luck of any other packet. (The protocol may of course react
 and send different packets.)
 
+### The simulated disk (`sim/disk`)
+
+`sim` defines the interfaces (`Disk` for nodes, `Disks` for the
+implementation) and `Config.Disk` plugs an implementation in, as for the network.
+A node sees one flat directory of files.
+
+**Time.** Operations on the page cache are synchronous and take no time, as they
+only touch memory. `Sync` and `SyncDir` are asynchronous: the result arrives in a
+later callback, after a latency and the transfer time, one sync at a time per
+disk. That keeps the event loop simple (a callback never blocks) and makes a crash
+in the middle of a sync an ordinary case.
+
+**State.** A file has its cached content, its durable content, and for every
+dirty sector and for the file size the list of states since the last sync, each
+with a sequence number. A sync remembers the current sequence number and, when it
+completes, makes the states up to that number durable. The directory is a durable
+list of names plus a journal of changes.
+
+**Power failure.** One of the possible outcomes is drawn:
+
+| What | Outcomes |
+|---|---|
+| Sector (atomic, 512 bytes by default) | any state since the last sync, independent of other sectors |
+| File size | any state since the last sync; missing data reads as zeros |
+| Cutting off a file | all or nothing: cut data never comes back into a file that kept the cut, and nothing written after a lost cut survives |
+| Create, rename, remove | some prefix of the changes since the last `SyncDir` |
+
+How eagerly data survives is drawn once per crash, so that "everything lost" and
+"everything kept" come up often. `Config.Crash` can fix either.
+
+| Fault | Effect |
+|---|---|
+| `SyncError` | the sync fails; a random part of the data reached the disk, the rest is lost although reads still show it, and the next sync succeeds without it (fsyncgate). Directory changes stay pending |
+| `IgnoreSync` | the sync reports success and does nothing |
+| `Corrupt`, `FlipBits` | wrong bits, at sync time or later |
+| `Full` | no free space; a write that does not fit is cut short |
+| `WriteError`, `ReadError`, `Delay`, `Bandwidth` | as the names say |
+
+A test drives the disk with random operations next to a naive model that
+remembers every state a file ever had, and checks each crash against it.
+
+Not modelled: subdirectories, hard links, open handles, read latency, and
+sectors that a failing write destroys.
+
+### Simulated clocks (`sim/clock`)
+
+Every node has a monotonic clock (`Now`, timers) and a wall clock (`Wall`). Both
+run at a rate that is off by the node's drift, in parts per billion; the wall
+clock also has an offset and can jump. The engine asks the clock at which true time
+a timer comes due and queues it there. When a fault changes the drift, the clock
+calls `Sim.ClockChanged` and the pending timers are queued again. The arithmetic
+is exact (128-bit integers, no floats): a timer goes off at the first nanosecond
+at which the node's clock shows its deadline. Trace times are true times.
+
 ### Engine 2: WebAssembly engine (`wasm/`) for real Go code
 
 Real services use goroutines, channels, `time.Now`, `time.After` and
@@ -171,6 +227,8 @@ layer only. Adding a clock seam to raft-kv-store is part of the plan.
 | `internal/eventq` | Pending-event queue: total order by (time, sequence), O(log n) removal by handle |
 | `internal/canon` | Canonical bytes of any Go value, for payload digests |
 | `internal/detlint` | Type-aware lint that keeps nondeterminism out of the engine |
+| `internal/model` | Arithmetic shared by the simulated devices: latency distribution, transfer times, saturating sums |
+| `targets/wal` | Write-ahead log on the simulated disk, with six planted storage bugs that the tests must find |
 | `targets/pingpong` | Tutorial protocol: exactly-once pings over a bad network with crashes |
 | `shrink` | Delta debugging (ddmin) over fault schedule and workload, plus time compression of the schedule; every candidate is a full deterministic replay |
 | `wasm` | wazero host: virtual clock/sleep/rand, host-call bridge for network, disk, history and trace |

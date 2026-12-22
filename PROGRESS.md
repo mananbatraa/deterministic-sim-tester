@@ -29,29 +29,20 @@ Handoff file between build runs. Read docs/DESIGN.md first.
 - Run 1 (Dec 22 12:50): milestone done. `sim` kernel (event loop, node lifecycle with crash/restart/pause/resume, timers, stable storage, pluggable `Network`, `At`/`Invoke`/`AfterEvent` harness hooks, budgets, livelock and in-flight mutation detection, typed `Failure`, `CheckDeterminism`), `trace` (events, Lamport clocks, SHA-256 hash, `Compare`), `internal/eventq`, `internal/canon`, `internal/detlint`, `targets/pingpong`. The rng golden test now pins real values (it compared the generator with itself before). About 2.2M events/s in the token-ring benchmark. 85 tests (145 with subtests) pass under -race, lint clean. Twelve deliberate engine bugs were injected by hand; two survived at first and got tests.
 - Run 2 (Dec 22 17:50): milestone done. `sim/net`: per-direction links with latency (base, jitter, exponential tail), random and bursty loss, duplication, reordering, `Ordered` links, bandwidth with a queue limit; partition shapes (`Split`, `OneWay`, `Isolate`, `Bridge`, `Ring`); overlapping `Fault`s via `Inject` / `Clear` / `Heal`; per-link stats; presets `LAN`, `WAN`, `Hostile`. Kernel: `sim.Admitter` (drop on arrival), `sim.Attacher`, `Packet.Size`, `Sim.Network`, `BeginFault` / `EndFault` with trace kinds `fault-start` / `fault-end`. `rng.ExpDuration` is now fixed point, because `math.Log` may differ between platforms; the golden hashes moved for that and for `Admit`. CI also runs on arm64 and on 32-bit x86. 131 tests (220 with subtests) pass under -race, lint clean. 400 random network configurations are audited from their traces against a naive partition model, plus a short fuzz run (12k seeds). 24 deliberate bugs were injected by hand: one survived (a possible division panic for huge messages) and four were caught only by golden hashes or a related test; those got direct tests.
 
+- Run 3 (Dec 22 23:50): milestone done. `sim/clock` (offset, drift in ppb, jumps, `Synchronize`, armed timers move when the speed changes, exact integer arithmetic). `sim/disk` (page cache versus durable state, asynchronous `Sync` / `SyncDir`, torn and reordered sectors, file size and directory journal on crash, failed syncs that lose data, ignored syncs, bit flips, full disk, I/O errors, latency, bandwidth; `disk.Replace` for atomic replacement). Kernel: `Config.Clock`, `Config.Disk`, `Context.Wall`, `Context.Disk`, `Sim.Kill` (process only) next to `Sim.Crash` (power failure), `Device` completions, trace kinds `disk`, `disk-done`, `disk-crash`. `targets/wal`: a correct write-ahead log (1000 seeds) and six planted bugs, all found. Shared arithmetic moved to `internal/model`. 200 tests (312 with subtests) pass under -race, lint clean. The disk is audited against a naive model over 1500 random runs plus a fuzz run (56k seeds). About 35 deliberate bugs were injected by hand; the 11 that survived at first and those that only a golden hash caught got direct tests. One old test (`TestCheckDeterminismFindsLeaks`) failed once by chance, because two walks over a map can agree; it now makes ten walks per run.
+
 Nothing unfinished.
 
-## Next (run 3)
+## Next (run 4)
 
-Build `sim/disk` and `sim/clock`. `sim/net` is the model to follow: config checked by `New`, faults injected and cleared by ID, `BeginFault` / `EndFault` for the trace, a stream per device, a fixed number of draws per operation, an audit test against a naive model.
+Build `fault` (plans, nemesis generators, swarm testing, BUGGIFY) and `invariant`.
 
-Disk:
-
-- One disk per node, reached through the node's Context. Decide how: a `Disk()` method on `sim.Context` that returns an interface defined in `sim`, with the implementation in `sim/disk` (so `sim` does not import it), wired by a `Config.Disk` factory like `Config.Network`.
-- Files with a page cache and a durable image; `Sync` moves one to the other. Decide between synchronous calls and completions delivered as events. Latency needs the latter, or a rule that charges the time to the node.
-- `Sim.Crash` needs a hook for the disk: drop unsynced writes, or keep a random subset at sector granularity (torn writes). File creation and rename need a directory sync to survive.
-- Faults: bit flips, ENOSPC, I/O errors on write and on fsync (after a failed fsync the dirty pages are gone, as on Linux), slow disk.
-- Keep `Stable` as the idealised storage for protocols that do not test their disk code.
-
-Clock:
-
-- `nodeCtx.Now` and the delay in `nodeCtx.SetTimer` go through a per-node clock: offset, drift rate, jumps. Trace times stay global.
-- Timers in Go run on the monotonic clock: drift affects them, jumps of the wall clock must not. That suggests a separate `Wall()` next to `Now()`.
-- Integer or rational arithmetic only (drift in parts per billion), no floats.
-
-Add both packages to `enginePackages` in `internal/detlint/detlint_test.go`.
-
-For run 4: `net.Fault` is plain data (links, durations, probabilities), so a fault plan can hold it directly and turn it into JSON. `net.randomFault` in `sim/net/laws_test.go` is a starting point for a nemesis generator.
+- `net.Fault`, `clock.Fault` and `disk.Fault` are plain data and all three subsystems have the same `Inject` / `Clear` / `Heal`, so a plan can be a list of timed entries that hold one of them, or a crash, kill, pause or bit flip. Give it a JSON form (durations as strings) and check that plan -> JSON -> plan replays to the same hash.
+- Generators: one random stream per fault kind, so that switching one kind off leaves the others alone. `randomFault` in `sim/net/laws_test.go` and `scenario` in `targets/wal/wal_test.go` are starting points; the latter should then use the generator.
+- Swarm: each seed enables a random subset of kinds and draws its own intensity. End with a healing phase, so that liveness can be checked.
+- Crashes should respect a limit (say, a minority down at a time) as an option. Beware of `disk.Fault` with `IgnoreSync` or `Corrupt` on a majority: no protocol survives that.
+- BUGGIFY: `Context.Buggify(name)`, active for a random subset of names per run, with its own stream; must be off without a plan.
+- `invariant`: named checks on top of `Sim.AfterEvent`, plus "eventually" checks with a deadline after healing.
 
 ## Notes for runs
 
@@ -63,3 +54,6 @@ For run 4: `net.Fault` is plain data (links, durations, probabilities), so a fau
 - Lint locally with golangci-lint 2.14 (`/usr/local/bin`). Version 2.6 built with Go 1.27 cannot read Go 1.27 export data; CI uses 2.6 with Go 1.25 and is fine.
 - No platform-dependent floats in the engine: avoid `math.Log`, `math.Exp` and the like, and write `float64(x*y) + z` to forbid fused multiply-add. `GOARCH=386 go test ./sim/... ./targets/... ./trace` runs in the sandbox; arm64 only in CI.
 - `sim/net` is package `net`; code that also needs the standard library's `net` must rename one of them.
+- A disk or clock package needs a stream only if it is configured, so runs without them keep their hashes.
+- `sim.Crash` is a power failure and `sim.Kill` a process crash. Protocols that restart themselves after a disk error should be tested with `Kill`: the page cache then shows data that is not on the disk (`wal.TrustCache`).
+- To check the tests, break the engine on purpose and see which test notices; a bug that only a golden hash catches needs a direct test.

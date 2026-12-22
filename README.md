@@ -32,9 +32,9 @@ fmt.Println(res.Reason, res.Hash, res.Failure)
 ```
 
 - Virtual time that jumps from event to event, with a total order on events.
-- Crash, restart, pause and resume; timers and memory die with a node, stable
-  storage survives.
-- A simulated network, described below.
+- Crash (power failure), kill (the process only), restart, pause and resume;
+  timers and memory die with a node, stable storage survives.
+- A simulated network, simulated disks and per-node clocks, described below.
 - A SHA-256 hash of the whole execution. `sim.CheckDeterminism` runs a setup
   twice and shows the first event that differs.
 - Failures for panics, broken assertions and invariants, livelocks, and
@@ -63,6 +63,37 @@ s.At(10*time.Second, "partition", func() {
 Each packet's luck depends only on the seed, its link and its position on that
 link, so removing one fault leaves the luck of every other packet alone.
 
+### Simulated disks
+
+[`sim/disk`](sim/disk) gives every node a small file system that keeps only the
+promises a real one makes. Writes land in a page cache; `Sync` makes a file's
+content durable, `SyncDir` the names. After a power failure every unsynced
+sector is in any of the states it went through, independently of the others, so
+writes tear and reorder. Faults add failed syncs (after which the data is gone
+although reads still show it, as on Linux), I/O errors, a full disk, bit flips,
+slow disks, and disks that lie about syncing.
+
+```go
+ctx.Disk().Append("log", record)
+ctx.Disk().Sync("log", func(ctx sim.Context, err error) {
+	// Only now, and only if err is nil, is the record safe.
+})
+```
+
+[`targets/wal`](targets/wal/wal.go) puts it to work: a write-ahead log that
+survives all of this over 1000 seeds, and six versions of it with one mistake
+each, such as acknowledging before the sync, forgetting to sync the directory, or
+retrying a failed sync the way PostgreSQL did until 2018. The simulator finds a
+run that loses data for every one of them; depending on the bug, 11% to 88% of the
+seeds do.
+
+### Simulated clocks
+
+[`sim/clock`](sim/clock) gives every node a monotonic clock that drifts and a wall
+clock that is also off and can jump. Timers follow the node's own clock and
+move when its speed changes, so a lease can outlive its deadline because the
+holder's clock is slow.
+
 [`targets/pingpong`](targets/pingpong/pingpong.go) is the tutorial protocol:
 exactly-once pings through loss, duplication, crashes and partitions, checked
 over 300 seeds each on a simple and on a hostile network.
@@ -73,8 +104,7 @@ second on one core of a cloud VM (`go test -bench . ./sim`).
 The same seed gives the same hash on amd64, arm64 and 32-bit x86; CI checks all
 three.
 
-Still to come: realistic disk and clock faults, fault plans, the
-linearizability checker, the CLI, the shrinker, the WebAssembly engine for
+Still to come: fault plans, the linearizability checker, the CLI, the shrinker, the WebAssembly engine for
 real services, and the viewer.
 
 ## Running real Go services
