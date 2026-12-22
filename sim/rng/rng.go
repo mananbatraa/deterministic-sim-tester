@@ -137,7 +137,7 @@ func (r *Rand) ExpDuration(mean, limit time.Duration) time.Duration {
 // with the given mean, capped at limit (if limit > 0). A mean of zero or less
 // yields zero.
 //
-// It works in integers because math.Log does not return the same bits on
+// It works in integers because math.Log need not return the same bits on
 // every platform: amd64 has its own assembly version, and on arm64 the
 // compiler fuses multiplications and additions. A difference in the last bit
 // would be enough to make a seed replay differently on another machine.
