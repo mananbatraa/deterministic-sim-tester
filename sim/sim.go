@@ -4,11 +4,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/mananbatraa/deterministic-sim-tester/internal/canon"
 	"github.com/mananbatraa/deterministic-sim-tester/internal/eventq"
+	"github.com/mananbatraa/deterministic-sim-tester/internal/model"
 	"github.com/mananbatraa/deterministic-sim-tester/sim/rng"
 	"github.com/mananbatraa/deterministic-sim-tester/trace"
 )
@@ -37,6 +37,12 @@ type Config struct {
 	// Network builds the network. Nil means UniformLatency with the default
 	// bounds.
 	Network NetworkFactory
+	// Clock builds the clocks of the nodes. Nil means that every node has
+	// perfect time.
+	Clock ClockFactory
+	// Disk builds the disks of the nodes. Nil means that they have none and
+	// must use Context.Stable.
+	Disk DiskFactory
 	// Trace, if set, receives every event. Hashing happens regardless.
 	Trace trace.Sink
 	// SkipMutationCheck turns off the check that messages do not change in
@@ -88,7 +94,7 @@ type Stats struct {
 	Duplicated uint64
 	// Timer counts.
 	TimersSet, TimersFired, TimersCancelled uint64
-	// Boots counts first boots and restarts.
+	// Boots counts first boots and restarts, Crashes counts crashes and kills.
 	Boots, Crashes, Pauses uint64
 }
 
@@ -106,6 +112,7 @@ type nodeState struct {
 	backlog []item        // events that came due while paused
 	lamport uint64
 	stable  stableData
+	warm    bool // killed, and the operating system still holds unsynced data
 }
 
 type itemKind uint8
@@ -116,6 +123,7 @@ const (
 	itemTimer
 	itemInvoke
 	itemControl
+	itemDevice
 )
 
 // item is a queued event. Which fields are set depends on kind.
@@ -133,6 +141,7 @@ type item struct {
 	name    string
 	invoke  func(Context, Node)
 	control func()
+	done    func(Context)
 }
 
 type stream struct {
@@ -153,6 +162,8 @@ type Sim struct {
 	streams []stream
 	net     Network
 	admit   Admitter // net, if it implements Admitter
+	clock   Clock
+	disks   Disks // nil if there are none
 	nodes   []*nodeState
 	checks  []check
 
@@ -198,8 +209,21 @@ func New(cfg Config) (*Sim, error) {
 		return nil, errors.New("sim: Config.Network returned nil")
 	}
 	s.admit, _ = s.net.(Admitter)
-	if a, ok := s.net.(Attacher); ok {
-		a.Attach(s)
+	s.clock = trueClock{}
+	if cfg.Clock != nil {
+		if s.clock = cfg.Clock(s.newStream("clock")); s.clock == nil {
+			return nil, errors.New("sim: Config.Clock returned nil")
+		}
+	}
+	if cfg.Disk != nil {
+		if s.disks = cfg.Disk(s.newStream("disk")); s.disks == nil {
+			return nil, errors.New("sim: Config.Disk returned nil")
+		}
+	}
+	for _, part := range []any{s.net, s.clock, s.disks} {
+		if a, ok := part.(Attacher); ok {
+			a.Attach(s)
+		}
 	}
 	return s, nil
 }
@@ -364,15 +388,45 @@ func (s *Sim) AfterEvent(name string, fn func() error) {
 	s.checks = append(s.checks, check{name, fn})
 }
 
-// Crash kills a node at once: its volatile state, timers and pending boot are
-// gone, stable storage stays. Messages it already sent remain in flight, and
-// so do messages addressed to it, which arrive if it is up again by then. It
-// reports false if the node was already down.
+// Crash cuts the power of a node at once: its volatile state, timers and
+// pending boot are gone, and so is what its disk had not made durable; stable
+// storage stays. Messages it already sent remain in flight, and so do messages
+// addressed to it, which arrive if it is up again by then. It reports false if
+// the node was already down, unless [Sim.Kill] took it down: then the power
+// failure still costs the unsynced data.
 func (s *Sim) Crash(id NodeID) bool {
 	n := s.mustLookup(id, "Crash")
+	if n == nil || n.status == StatusDown && !n.warm {
+		return false
+	}
+	s.stop(n, "")
+	n.warm = false
+	if s.disks != nil {
+		if detail, digest := s.disks.PowerLoss(id); detail != "" {
+			s.emitNode(n, trace.Event{Kind: trace.KindDiskCrash, Detail: detail, Digest: digest})
+		}
+	}
+	return true
+}
+
+// Kill ends the process on a node but not the machine under it, like kill -9:
+// it is Crash, except that data the node wrote to its disk without syncing it
+// survives in the page cache. It reports false if the node was already down.
+func (s *Sim) Kill(id NodeID) bool {
+	n := s.mustLookup(id, "Kill")
 	if n == nil || n.status == StatusDown {
 		return false
 	}
+	s.stop(n, "killed")
+	if s.disks != nil {
+		n.warm = true
+		s.disks.Kill(id)
+	}
+	return true
+}
+
+// stop takes a node down and discards its volatile state.
+func (s *Sim) stop(n *nodeState, detail string) {
 	s.queue.Remove(n.boot)
 	for _, t := range n.timers {
 		s.queue.Remove(t.handle)
@@ -385,13 +439,12 @@ func (s *Sim) Crash(id NodeID) bool {
 	n.ctx, n.impl, n.paused = nil, nil, false
 	n.status = StatusDown
 	s.stats.Crashes++
-	s.emitNode(n, trace.Event{Kind: trace.KindCrash})
+	s.emitNode(n, trace.Event{Kind: trace.KindCrash, Detail: detail})
 	for _, it := range backlog {
-		if it.kind != itemTimer {
+		if it.kind != itemTimer && it.kind != itemDevice {
 			s.dropAtNode(it, "node crashed while paused")
 		}
 	}
-	return true
 }
 
 // Restart boots a node that is down. The boot is a separate event at the
@@ -433,7 +486,7 @@ func (s *Sim) Resume(id NodeID) bool {
 	n.backlog = nil
 	for _, it := range backlog {
 		h := s.push(0, it)
-		if it.kind == itemTimer {
+		if it.kind == itemTimer || it.kind == itemDevice {
 			// Handlers of earlier backlog events may still cancel it.
 			if i, ok := n.findTimer(TimerID(it.ref)); ok {
 				n.timers[i].handle = h
@@ -467,11 +520,12 @@ func (s *Sim) scheduleBoot(n *nodeState) {
 
 // push queues it after delay, saturating instead of overflowing.
 func (s *Sim) push(delay time.Duration, it item) eventq.Handle {
-	at := s.now + max(delay, 0)
-	if at < s.now {
-		at = math.MaxInt64
-	}
-	return s.queue.Push(int64(at), it)
+	return s.pushAt(model.AddTime(s.now, max(delay, 0)), it)
+}
+
+// pushAt queues it at a time, or now if that has passed.
+func (s *Sim) pushAt(at time.Duration, it item) eventq.Handle {
+	return s.queue.Push(int64(max(at, s.now)), it)
 }
 
 func (s *Sim) send(n *nodeState, to NodeID, msg Message) {

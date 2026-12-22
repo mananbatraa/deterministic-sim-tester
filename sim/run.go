@@ -239,6 +239,12 @@ func (s *Sim) dispatch(it item) {
 		s.emitNode(n, trace.Event{Kind: trace.KindTimerFire, Ref: it.ref, Name: it.name})
 		s.active = n.ctx
 		n.impl.Timer(n.ctx, TimerID(it.ref), it.name)
+	case itemDevice:
+		if i, ok := n.findTimer(TimerID(it.ref)); ok {
+			n.timers = append(n.timers[:i], n.timers[i+1:]...)
+		}
+		s.active = n.ctx
+		it.done(n.ctx)
 	case itemInvoke:
 		s.emitNode(n, trace.Event{Kind: trace.KindInvoke, Name: it.name})
 		s.active = n.ctx
@@ -256,6 +262,11 @@ func (s *Sim) bootNode(n *nodeState) {
 	}
 	s.stats.Boots++
 	s.emitNode(n, trace.Event{Kind: trace.KindBoot, Name: n.name, Ref: uint64(n.boots)})
+	d := &Device{ctx}
+	ctx.disk = noDisk{d}
+	if s.disks != nil {
+		ctx.disk = s.disks.Mount(d)
+	}
 	impl := n.factory(n.id)
 	if impl == nil {
 		s.misuse(n.id, "the node factory returned nil")

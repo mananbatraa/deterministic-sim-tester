@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/mananbatraa/deterministic-sim-tester/internal/eventq"
+	"github.com/mananbatraa/deterministic-sim-tester/internal/model"
 	"github.com/mananbatraa/deterministic-sim-tester/sim/rng"
 	"github.com/mananbatraa/deterministic-sim-tester/trace"
 )
@@ -17,6 +18,7 @@ type nodeCtx struct {
 	n    *nodeState
 	inc  int
 	rand *rng.Rand
+	disk Disk
 	dead bool // the incarnation crashed
 }
 
@@ -42,8 +44,10 @@ func (c *nodeCtx) usable(op string) bool {
 func (c *nodeCtx) ID() NodeID         { return c.n.id }
 func (c *nodeCtx) Nodes() []NodeID    { return c.s.Nodes() }
 func (c *nodeCtx) Incarnation() int   { return c.inc }
-func (c *nodeCtx) Now() time.Duration { return c.s.now }
+func (c *nodeCtx) Now() time.Duration { return c.s.clock.Now(c.n.id, c.s.now) }
+func (c *nodeCtx) Wall() time.Time    { return c.s.clock.Wall(c.n.id, c.s.now) }
 func (c *nodeCtx) Stable() Stable     { return stable{c} }
+func (c *nodeCtx) Disk() Disk         { return c.disk }
 
 func (c *nodeCtx) Rand() *rng.Rand {
 	c.usable("Rand")
@@ -63,8 +67,9 @@ func (c *nodeCtx) SetTimer(delay time.Duration, tag string) TimerID {
 	s, n := c.s, c.n
 	s.lastTimer++
 	id := s.lastTimer
-	h := s.push(delay, item{kind: itemTimer, node: n, ref: uint64(id), name: tag})
-	n.timers = append(n.timers, armedTimer{id: id, handle: h}) // IDs only grow, so this stays sorted
+	t := armedTimer{id: id, tag: tag, due: model.AddTime(c.Now(), max(delay, 0))}
+	t.handle = s.pushAt(s.clock.When(n.id, s.now, t.due), t.item(n))
+	n.timers = append(n.timers, t) // IDs only grow, so this stays sorted
 	s.stats.TimersSet++
 	s.emitNode(n, trace.Event{Kind: trace.KindTimerSet, Ref: uint64(id), Name: tag})
 	return id
@@ -75,7 +80,7 @@ func (c *nodeCtx) CancelTimer(id TimerID) bool {
 		return false
 	}
 	i, ok := c.n.findTimer(id)
-	if !ok {
+	if !ok || c.n.timers[i].device {
 		return false
 	}
 	c.s.queue.Remove(c.n.timers[i].handle)
@@ -97,11 +102,26 @@ func (c *nodeCtx) Failf(format string, args ...any) {
 	}
 }
 
-// armedTimer is a pending timer. While the node is paused and the timer has
-// come due, its handle is stale and the timer waits in the node's backlog.
+// armedTimer is a pending timer or device completion, which share their IDs.
+// While the node is paused and the timer has come due, its handle is stale and
+// the timer waits in the node's backlog.
 type armedTimer struct {
 	id     TimerID
 	handle eventq.Handle
+	tag    string
+	due    time.Duration // on the node's monotonic clock
+
+	device bool // a device completion, for which only done is set
+	done   func(Context)
+}
+
+// item returns the event to queue for the timer.
+func (t *armedTimer) item(n *nodeState) item {
+	it := item{kind: itemTimer, node: n, ref: uint64(t.id), name: t.tag}
+	if t.device {
+		it.kind, it.done = itemDevice, t.done
+	}
+	return it
 }
 
 func (n *nodeState) findTimer(id TimerID) (int, bool) {

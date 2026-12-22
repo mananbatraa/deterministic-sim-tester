@@ -448,8 +448,11 @@ func TestCheckDeterminismFindsLeaks(t *testing.T) {
 		}
 		_, err := CheckDeterminism(Config{}, func(s *Sim) error {
 			s.AddNode("a", always(&funcNode{start: func(ctx Context) {
-				for name := range peers {
-					ctx.Logf("%s", name)
+				// Two walks agree by chance now and then; ten pairs do not.
+				for range 10 {
+					for name := range peers {
+						ctx.Logf("%s", name)
+					}
 				}
 			}}))
 			return nil

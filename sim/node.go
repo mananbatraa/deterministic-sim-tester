@@ -27,7 +27,8 @@ type Message any
 // single thread and never re-enters it.
 //
 // A crash discards the Node value. On restart the node's [Factory] builds a
-// fresh one, so anything that must survive belongs in [Context.Stable].
+// fresh one, so anything that must survive belongs in [Context.Stable] or on
+// the node's [Disk].
 type Node interface {
 	// Start runs once per incarnation, on first boot and after each restart.
 	Start(ctx Context)
@@ -54,13 +55,21 @@ type Context interface {
 	Nodes() []NodeID
 	// Incarnation returns how many times the node has booted, from 1.
 	Incarnation() int
-	// Now returns the virtual time since the start of the run.
+	// Now returns the node's monotonic clock: the time since the start of the
+	// run, as far as the node can tell. It may run fast or slow (see
+	// Config.Clock), so it means nothing to other nodes, but it never goes
+	// back.
 	Now() time.Duration
+	// Wall returns the node's wall clock. It may be wrong and may jump either
+	// way.
+	Wall() time.Time
 	// Send sends msg to a node. The network decides if and when it arrives.
 	// A message to oneself skips the network and arrives in a new event at
 	// the current time.
 	Send(to NodeID, msg Message)
-	// SetTimer arms a one-shot timer. A negative delay counts as zero.
+	// SetTimer arms a one-shot timer. A negative delay counts as zero. The
+	// delay passes on the node's monotonic clock; jumps of the wall clock do
+	// not affect it.
 	// Timers die with the incarnation that set them.
 	SetTimer(delay time.Duration, tag string) TimerID
 	// CancelTimer disarms a timer and reports whether it was still armed.
@@ -69,6 +78,9 @@ type Context interface {
 	Rand() *rng.Rand
 	// Stable returns storage that survives crashes.
 	Stable() Stable
+	// Disk returns the node's file system, which behaves like a real one: see
+	// Config.Disk.
+	Disk() Disk
 	// Logf adds a line to the trace. The text is part of the trace hash, so
 	// it must not contain pointer addresses or other unstable values.
 	Logf(format string, args ...any)

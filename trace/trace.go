@@ -42,6 +42,9 @@ const (
 	KindFailure                     // the run failed
 	KindFaultStart                  // a fault with a duration began
 	KindFaultEnd                    // that fault ended
+	KindDisk                        // a node used its disk
+	KindDiskDone                    // a disk operation that takes time completed
+	KindDiskCrash                   // a power failure hit a disk with unsynced data
 )
 
 var kindNames = [...]string{
@@ -51,6 +54,7 @@ var kindNames = [...]string{
 	KindInvoke: "invoke", KindControl: "control", KindPersist: "persist",
 	KindLog: "log", KindFailure: "failure",
 	KindFaultStart: "fault-start", KindFaultEnd: "fault-end",
+	KindDisk: "disk", KindDiskDone: "disk-done", KindDiskCrash: "disk-crash",
 }
 
 // String returns the kind's stable lower-case name.
@@ -77,9 +81,10 @@ type Event struct {
 	Lamport uint64
 	// Ref links related events: the message ID of a send and its deliveries
 	// or drops, the timer ID of a set, cancel or fire, the fault ID of a
-	// start and end.
+	// start and end, the operation ID of a disk sync and its completion.
 	Ref uint64
-	// Name is the message type, timer tag, action name or storage key.
+	// Name is the message type, timer tag, action name, storage key or
+	// file name.
 	Name string
 	// Digest is a hash of the payload, if there is one.
 	Digest uint64

@@ -40,8 +40,8 @@ type Admitter interface {
 	Admit(p Packet) (ok bool, reason string)
 }
 
-// Attacher is an optional interface of a Network that needs the simulation it
-// belongs to, for example to trace the faults it injects.
+// Attacher is an optional interface of a Network, a [Clock] or [Disks] that
+// needs the simulation it belongs to, for example to trace the faults it injects.
 type Attacher interface {
 	// Attach is called once, before New returns.
 	Attach(s *Sim)
