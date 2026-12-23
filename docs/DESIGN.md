@@ -273,6 +273,49 @@ shares no code with the checker, replay every order that is offered as evidence,
 every claim of every counterexample, over 48,000 small random histories, 3,200
 larger ones and a fuzz target.
 
+### Targets and verdicts (`target`)
+
+A `Target` is everything that `dst` has to know about a system: its network, clocks
+and disks, and a `Setup` function that adds nodes, workload and checks to a fresh run
+and returns an `Instance`: which faults it is made for, its invariants, and the
+history with its model. A planted bug is another `Setup`.
+
+A `Spec` (bug, seed, plan) selects one execution. Without a plan one is drawn from the
+seed; the `Report` always has the plan that was carried out, and running that gives
+the same hash. An explicit plan must heal by the time that the target expects, because
+its liveness checks would blame a correct system otherwise.
+
+All oracles report through one `Failure`. Its `Oracle` is a stable name without
+details of the run (`assertion`, `invariant: one leader per term`, `linearizability`,
+`determinism`), which is what the shrinker will compare. The engine's failures come first; the
+history is only judged if there is none. There are three outcomes:
+
+| Outcome | When |
+|---|---|
+| `fail` | an oracle found a violation, even if the run was cut off |
+| `unknown` | none did, but the run hit a budget, a liveness deadline lies after its end, or the linearizability check ran out of steps |
+| `pass` | everything was checked |
+
+`CheckDeterminism` runs a spec twice and compares the traces, and also what is not in the
+trace: the plan, the history and the verdict.
+
+A `Repro` is a spec with its explicit plan and what it leads to, as strict JSON with a
+version. A replay is *exact* (same hash), *the same outcome* (same oracle, but the code
+has changed since) or *none*.
+
+### Sweeps (`sweep`)
+
+Runs share nothing, so a sweep runs one per core. The reports come out in the order of the
+seeds: a bounded queue holds a place for every seed that was handed out, and the caller waits for
+the first. Stopping after the n-th failure therefore stops at the same seed with any number of
+workers.
+
+### Trace files (`trace`)
+
+`trace.Writer` is a sink that writes JSON Lines: a header with the version, then one event per line,
+with times in nanoseconds and digests as hexadecimal strings. `trace.Read` gives back exactly
+the same events; text that is not valid UTF-8 travels as base64.
+
 ### Engine 2: WebAssembly engine (`wasm/`) for real Go code
 
 Real services use goroutines, channels, `time.Now`, `time.After` and
@@ -318,7 +361,9 @@ layer only. Adding a clock seam to raft-kv-store is part of the plan.
 | `history` | Client operation history (invoke/ok/fail/info): recorder, validation, JSON |
 | `lincheck` | Models (register with CAS, KV, queue, lock) and the linearizability checker: Wing-Gong-Lowe search with memoization, per-key partitioning (P-compositionality), counterexample extraction; cross-checked against porcupine in tests |
 | `invariant` | Safety checks after every event, liveness checks with a deadline, history for the usual shapes of invariants |
-| `trace` | Structured trace of every event with Lamport clocks, trace hash, first-divergence comparison; JSONL output comes with the CLI |
+| `trace` | Structured trace of every event with Lamport clocks, trace hash, first-divergence comparison, JSON Lines writer and reader |
+| `target` | What a testable system is: setup, bugs, oracles behind one kind of failure, repro files |
+| `sweep` | Many seeds on all cores, with reports in the order of the seeds |
 | `internal/eventq` | Pending-event queue: total order by (time, sequence), O(log n) removal by handle |
 | `internal/canon` | Canonical bytes of any Go value, for payload digests |
 | `internal/detlint` | Type-aware lint that keeps nondeterminism out of the engine |
@@ -329,10 +374,13 @@ layer only. Adding a clock seam to raft-kv-store is part of the plan.
 | `shrink` | Delta debugging (ddmin) over fault schedule and workload, plus time compression of the schedule; every candidate is a full deterministic replay |
 | `wasm` | wazero host: virtual clock/sleep/rand, host-call bridge for network, disk, history and trace |
 | `guest` | SDK linked into wasm targets: simulated `net.Listener`/`net.Conn`, file storage, client workload hooks |
-| `targets/toy` | Small protocols with planted bugs (naive replicated register, broken leader election, unsafe lock service) used as test oracles: dst must find each bug |
+| `targets/abd` | Quorum register without a leader, with five planted bugs, checked for linearizability |
+| `targets/election` | Leader election by terms and votes, with four planted bugs, checked by invariants |
+| `targets/lease` | Lock service with leases, and storage with fencing tokens, with four planted bugs |
+| `targets` | The list of all targets |
 | `targets/raftkv` | Harness for raft-kv-store (wasm engine) |
 | `targets/dcache` | Harness for distributed-cache (wasm engine) |
-| `cmd/dst` | CLI: `run`, `sweep`, `replay`, `shrink`, `view`, `bench` |
+| `cmd/dst`, `internal/cli` | CLI: `list`, `run`, `sweep`, `replay`; to come: `shrink`, `view`, `bench` |
 | `viewer/` | React + TypeScript web viewer for traces |
 
 ## Run lifecycle

@@ -14,6 +14,73 @@ web viewer.
 > [PROGRESS.md](PROGRESS.md) for the build plan and
 > [docs/DESIGN.md](docs/DESIGN.md) for the architecture.
 
+## Try it
+
+```
+go install github.com/mananbatraa/deterministic-sim-tester/cmd/dst@latest
+
+dst list                                        # systems to test, and their planted bugs
+dst sweep abd                                   # 1000 seeds of the correct version
+dst sweep abd -bug no-write-back -out repros    # now with a bug
+dst replay repros/abd-no-write-back-2.json -v   # the same run again, explained
+```
+
+The sweep finds seeds that break the system, and writes down everything that is
+needed to repeat the first one:
+
+```
+seed 2: FAIL linearizability at 11.946548682s: register "x" is not linearizable: no order explains #109 c3 [11.772459899s, 11.946548682s] read(x) = "4.37"
+  wrote repros/abd-no-write-back-2.json
+...
+abd with bug no-write-back: 1000 seeds, 583 passed, 417 failed, 0 unknown; 6h56m40s of virtual time, 3705370 events
+     417  linearizability (first: seed 2)
+```
+
+Every seed is a simulation of its own, so a sweep uses all cores, and prints the same
+whatever their number. On 4 cores, 10,000 seeds of the correct `abd`, which is 69 hours of cluster time, take
+about 26 seconds.
+
+| Command | What it does |
+|---|---|
+| `dst run TARGET -seed N` | one seed; `-v` shows the faults and explains a failure, `-trace` writes every event as JSON Lines, `-history` what the clients saw, `-save` a file for `replay` |
+| `dst sweep TARGET -seeds N` | many seeds, with a summary by oracle; `-stop-after`, `-out DIR`, `-workers` |
+| `dst replay FILE` | repeats a run and says whether it is the same execution, the same failure, or neither |
+
+All of them take `-check-determinism` (run everything twice and compare); `run` and `sweep` also take `-plan FILE` (faults
+written by hand), `-kinds "crash,packet loss"` and `-no-faults`. The exit code is 0
+if all passed, 1 if something failed, 3 if nothing failed but a check could not be
+decided, which is never counted as a pass.
+
+### What it finds
+
+The systems that come with it are small, and correct as far as 10,000 seeds each can
+tell (4,000 for `wal`). Every one except the tutorial also has versions with one mistake, all of which are found
+within 1000 seeds:
+
+| Target | Planted bug | Seeds that find it |
+|---|---|---|
+| [`abd`](targets/abd/abd.go): a register on three replicas without a leader | a read does not write back what it returns | 42% |
+| | a quorum of one less than a majority | 100% |
+| | the last write wins, by wall clock | 64% |
+| | replicas confirm what is only in memory | 26% |
+| | two writes of a client can share a tag | 0.4% |
+| [`election`](targets/election/election.go): a leader per term, as in Raft | a node forgets its vote in a crash | 1.1% |
+| | a vote that arrives twice counts twice | 15% |
+| | a late vote for an earlier term counts | 3.7% |
+| | a candidate votes for itself and for a rival | 22% |
+| [`lease`](targets/lease/lease.go): a file guarded by a lock that expires | no fencing tokens | 20% |
+| | the fence learns from writes, but not from reads | 0.2% |
+| | the storage forgets the fence in a crash | 0.3% |
+| | the lock service hands out tokens again after a crash | 59% |
+| [`register`](targets/register/register.go): one server and its clients | four server bugs, one mistake of the test | 3% to 96% |
+| [`wal`](targets/wal/wal.go): a write-ahead log on a bad disk | six storage bugs | 7% to 82% |
+
+The rare ones are the reason to run many seeds. `shared-tag`, for example, needs a client that gives up on a
+write after one replica has it, and then begins another write that does not see that replica.
+
+A new system is a [`target.Target`](target/target.go): a function that adds nodes, workload
+and checks to a run. Seeds, faults, verdicts, files and the command line come for free.
+
 ## What works today
 
 The native engine runs protocols written against a small actor API. This is a
@@ -188,8 +255,7 @@ second on one core of a cloud VM (`go test -bench . ./sim`).
 The same seed gives the same hash on amd64, arm64 and 32-bit x86; CI checks all
 three.
 
-Still to come: the CLI, the shrinker, the
-WebAssembly engine for real services, and the viewer.
+Still to come: the shrinker, the WebAssembly engine for real services, and the viewer.
 
 ## Running real Go services
 

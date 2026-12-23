@@ -30,7 +30,14 @@ jobs:
         run: go test -race -count=1 ./...
       - name: test on 32 bits
         if: runner.arch == 'X64'
-        run: GOARCH=386 go test -count=1 ./fault/... ./history/... ./invariant/... ./lincheck/... ./sim/... ./trace/... ./targets/...
+        run: GOARCH=386 go test -count=1 ./fault/... ./history/... ./invariant/... ./lincheck/... ./sim/... ./sweep/... ./target/... ./targets/... ./trace/...
+      # Seeds that no test has seen, every one run twice.
+      - name: sweep
+        run: |
+          go build -o dst ./cmd/dst
+          for target in $(./dst list -q); do
+            ./dst sweep "$target" -seed $((GITHUB_RUN_NUMBER * 1000000)) -seeds 1000 -check-determinism
+          done
 
   lint:
     runs-on: ubuntu-latest

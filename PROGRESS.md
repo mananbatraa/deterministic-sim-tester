@@ -12,7 +12,7 @@ Handoff file between build runs. Read docs/DESIGN.md first.
 | 3 | Dec 22 23:50 | `sim/disk` (fsync semantics, crash loses unsynced writes, torn writes, bit flips, ENOSPC) + `sim/clock` (skew, drift, jumps) |
 | 4 | Dec 23 12:50 | `fault`: fault plans, nemesis generators, swarm testing, BUGGIFY; `invariant` hooks |
 | 5 | Dec 23 17:50 | `history` + `lincheck` (WGL, P-compositionality, counterexamples), cross-checked with porcupine, fuzzed |
-| 6 | Dec 23 23:50 | `targets/toy` with planted bugs; `cmd/dst run/sweep/replay` with parallel seed sweeps and JSONL traces |
+| 6 | Dec 23 23:50 | toy targets (`targets/abd`, `election`, `lease`) with planted bugs; `cmd/dst run/sweep/replay` with parallel seed sweeps and JSONL traces |
 | 7 | Dec 24 12:50 | `shrink`: ddmin over faults and workload, time compression, verified repro files |
 | 8 | Dec 24 17:50 | `wasm` engine: wazero host, virtual clock and sleep, seeded random, host-call bridge |
 | 9 | Dec 24 23:50 | `guest` SDK: simulated net.Listener/net.Conn and storage over host calls; cross-run determinism check for wasm |
@@ -34,17 +34,20 @@ Handoff file between build runs. Read docs/DESIGN.md first.
 
 - Run 5 (Dec 23 17:50): milestone done. `history`: operations with outcomes ok, fail and info, exact order by event position, `Recorder` (a client continues as a new process after an info, and may have several operations open), `Validate`, strict JSON. `lincheck`: models `Register` (with CAS), `KV`, `Queue`, `Lock`; Wing-Gong-Lowe search per key with a step budget and the verdict "unknown"; evidence both ways (an order, or a `Counterexample` with the first reply that nothing explains). `targets/register`: server and clients under `fault.Unleash`; the correct version passes 300 seeds, four server bugs and one harness mistake (a timeout recorded as a failure) are all found. 295 tests (565 with subtests) pass under -race, lint clean, also on 32-bit x86. Verdicts are compared with porcupine and brute force on about 50,000 random histories, and fuzz runs of 20 s each found nothing (about 620,000 histories in the one that was counted). The first version of the search was exponential in unknown operations; the second uses them only when nothing else leads on. About 60 deliberate bugs were injected by hand: 4 were gaps in the tests and got tests, the other survivors only cost speed or do not change behaviour, and one showed a line that was not needed.
 
+- Run 6 (Dec 23 23:50): milestone done. `target`: one interface for all systems, `Spec` and `Report`, one `Failure` with a stable oracle name, outcome "unknown" next to pass and fail, determinism check that also compares plan, history and verdict, repro files. `sweep`: seeds on all cores, reports in seed order. `cmd/dst` with `list`, `run`, `sweep`, `replay` (code in `internal/cli`). `trace.Writer` / `trace.Read` (JSON Lines). `invariant.Progress`. New targets `abd` (5 bugs), `election` (4), `lease` (4); `register`, `wal` and `pingpong` ported with the same results as before. Every bug is found within 1000 seeds with the default faults; the correct versions pass 10,000 fresh seeds each (`wal` 4,000). CI sweeps 1000 new seeds per target with every push, each run twice. 353 tests (692 with subtests) pass, also under -race, lint clean, 32-bit x86 fine. 46 deliberate bugs were injected by hand (2 did not compile): 11 survived at first, 10 of them got tests and one changes nothing (a leader has always voted for itself).
+
 Nothing unfinished.
 
-## Next (run 6)
+## Next (run 7)
 
-Build the toy targets and the CLI.
+Build `shrink`, and `dst shrink FILE` that turns a repro file into a smaller one.
 
-- `targets/toy`: replicated protocols with planted bugs and a correct version of each. A quorum register (ABD) with versions that read without writing back, use a quorum that is too small, or number writes by wall clock (last write wins). A leader election with versions that forget their vote after a crash or count a vote twice. A lock service with leases, with and without fencing tokens, where a pause or a slow clock gives two holders. Use `lincheck.Register`, `invariant.Fixed` and `lincheck.Lock`. Every bug must be found within a bounded sweep, the correct versions never fail.
-- One interface for everything that `dst` can run, for example `target.Target` with a name, its bugs, a default fault profile and a setup function that returns a check of the finished run. Port `targets/register`, `wal` and `pingpong` to it; their setup lives in test files now (`scenario`, `config`), so move it out. The setup must accept an explicit `fault.Plan` as well as a generated one, for replay and the shrinker.
-- A violation found by `lincheck` is not a `sim.Failure` now; the harness calls `Check` after the run. Give run results one failure type with a stable name of the oracle, because the shrinker must insist on the same one. An "unknown" verdict must be reported and counted, never taken for a pass.
-- `cmd/dst`: `run` (one seed, `--check-determinism`, trace as JSONL, history as JSON), `sweep` (a range of seeds on all cores, first failures, summary by oracle, exit code), `replay` (a file with target, bug, seed and plan). Each seed is one goroutine with its own `Sim`; output must be in seed order whatever the number of workers.
-- Trace output as JSONL needs a reader too, for the viewer.
+- Input is a `target.Repro` that fails. First replay it; refuse if it does not fail with `Expect.Oracle`. A candidate counts only if its `Failure.Oracle` is the same. "Unknown" is not a failure. Give the search a budget of runs, and make the result independent of the number of workers.
+- Make Buggify explicit first: put the active names from `Sim.BuggifyPoints` (use `target.New` and `Run.Sim`) into `Buggify.Only`; the hash must stay the same. Then try to drop names, then all of `Buggify`.
+- ddmin over `Plan.Faults`, then drop single nodes and links from a fault, then shorten `For`, then move faults earlier and closer together. `Heal` must stay within `Instance.Faults.End` (`target` refuses other plans); healing earlier may shrink the run.
+- Workload: `target.Spec` has nothing for it yet. The simplest useful thing is an optional limit on the operations or on the time of the workload, that every target honours and that is part of `Spec`, repro files and `dst run`. Changing the plan changes which operations happen, so a list of single operations to keep would not be stable for clients that react to answers; it would be for `wal`, whose workload is fixed in advance.
+- Property tests: the result still fails with the same oracle, is a local minimum (removing any one fault makes it pass), and is the same every time. Run it on the first failing seed of every planted bug, and record sizes before and after for the README.
+- `dst sweep -out` could shrink what it saves (`-shrink`).
 
 ## Notes for runs
 
@@ -67,4 +70,10 @@ Build the toy targets and the CLI.
 - `lincheck`: write distinct values (`<client>.<number>`) in workloads. That finds more and is faster to check, above all for queues, which can run out of budget.
 - The clients in `targets/register` must not be restarted; list them in `Profile.Clients`. `ForgetSessions` is the rarest planted bug (10 of 300 seeds), because the same request has to arrive on both sides of a crash.
 - When fuzzing a target whose coverage varies (anything with JSON), add `-fuzzminimizetime 5x`, or the fuzzer spends all its time on minimizing.
-- `go test -race ./...` takes about two minutes here; `fault`, `targets/wal` and `internal/detlint` are the slow ones.
+- `go test -race ./...` takes about three minutes here; `fault`, `targets/wal` and `internal/detlint` are the slow ones.
+- A new target goes into `targets/targets.go` and into `enginePackages` in `internal/detlint`. `targets_test.go` then checks every version of it for determinism.
+- Before you call a liveness failure of a target a bug, look at the trace. `net.Hostile` has bursts of loss that last for a number of packets, not for a time: a node that sends little can be cut off for 15 s after healing. That is why `lease` only promises that updates go on, and not that every client gets its turn.
+- To make a rare bug more frequent, add a `Buggify` point where the correct code could legally do something unusual (`abd`: give up in the middle of a store; `lease`: be held up before a write), and look for places in the target that hide the bug.
+- The simulator cannot freeze a node in the middle of a callback. Model that with Buggify and a timer, as `lease` does.
+- A test that counts how often the interesting thing happened ("too quiet") is worth having: it caught that refused requests were never seen in `lease`.
+- For mutation tests, copy the repository to a temporary folder per mutant and run only the package concerned, two at a time.
