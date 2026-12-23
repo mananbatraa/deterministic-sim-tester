@@ -161,11 +161,11 @@ func TestBuggifyCanBeSwitchedDuringARun(t *testing.T) {
 		}
 	}
 	only := []string{"x"}
+	// The caller may reuse its slice, even before the first point is asked.
 	s.At(20*time.Millisecond, "on", enable(Buggify{Fire: 1, Only: only}))
 	s.At(40*time.Millisecond, "off", s.DisableBuggify)
 	s.At(60*time.Millisecond, "other", enable(Buggify{Fire: 1, Only: []string{"y"}}))
-	s.RunUntil(30 * time.Millisecond)
-	only[0] = "changed by the caller"
+	s.At(20*time.Millisecond, "change", func() { only[0] = "changed by the caller" })
 	mustPass(t, s.Run())
 	for i := range 100 {
 		at := i + 1
@@ -214,7 +214,7 @@ func TestBuggifyMisuse(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.AddNode("a", newAsker("").node())
-	mustFail(t, s.Run(), FailMisuse)
+	_ = mustFail(t, s.Run(), FailMisuse)
 
 	// A node that crashed in the middle of a callback takes no more paths.
 	s, _ = newSim(t, Config{})

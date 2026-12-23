@@ -38,7 +38,7 @@ func (b Buggify) Validate() error {
 		model.Probability("Fire", b.Fire),
 	}
 	if slices.Contains(b.Only, "") {
-		errs = append(errs, errors.New("Only contains an empty name"))
+		errs = append(errs, errors.New("the list Only contains an empty name"))
 	}
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("sim: buggify: %w", err)
@@ -103,9 +103,9 @@ func (s *Sim) buggifyPoint(name string) *buggifyPoint {
 	})
 	if !ok {
 		p := buggifyPoint{BuggifyPoint: BuggifyPoint{Name: name}}
-		// This stream stays out of the hash, so that a run in which the active
-		// points were drawn equals one in which they are listed.
-		p.roll = s.root.Fork("buggify/active/" + name).Float64()
+		// Drawn even if Only decides, so that a run in which the active points
+		// were drawn has the same hash as one in which they are listed.
+		p.roll = s.newStream("buggify/active/" + name).Float64()
 		p.Active = s.buggify.activates(&p)
 		s.points = slices.Insert(s.points, i, p)
 	}

@@ -72,6 +72,9 @@ func TestGeneratedPlansAreValid(t *testing.T) {
 					if f.For > 0 && f.At+f.For >= plan.Heal {
 						t.Fatalf("seed %d: %v outlasts the plan", seed, f)
 					}
+					if !slices.IsSorted(f.processes()) {
+						t.Fatalf("seed %d: unsorted nodes in %v", seed, f)
+					}
 				}
 			}
 		})
@@ -106,6 +109,61 @@ func TestEveryKindComesUp(t *testing.T) {
 	for seed := range uint64(20) {
 		if got := used(generate(t, seed, steady)); len(got) < len(all())-3 {
 			t.Errorf("seed %d: a steady plan uses only %v", seed, got)
+		}
+	}
+}
+
+// Every effect that a kind can have must come up.
+func TestEffectsVary(t *testing.T) {
+	seen := map[string]int{}
+	note := func(on bool, name string) {
+		if on {
+			seen[name]++
+		}
+	}
+	for seed := range uint64(100) {
+		for _, f := range generate(t, seed, fiveNodes()).Faults {
+			if n := f.Net; n != nil {
+				note(n.Delay > 0 && n.Jitter > 0, "delay")
+				note(n.Loss > 0, "loss")
+				note(n.Duplicate > 0, "duplicate")
+				note(n.Reorder > 0 && n.ReorderDelay > 0, "reorder")
+				note(n.Bandwidth > 0, "bandwidth")
+				note(n.Block && n.SpareInFlight, "spare in flight")
+				note(n.Block && !n.SpareInFlight, "cut in flight")
+				note(n.Everywhere, "everywhere")
+				note(len(n.Links) == 1, "single link")
+			}
+			if c := f.Clock; c != nil {
+				note(c.Jump > 0, "jump forward")
+				note(c.Jump < 0, "jump back")
+				note(c.Drift > 0, "fast")
+				note(c.Drift < 0, "slow")
+			}
+			if d := f.Disk; d != nil {
+				note(d.Delay > 0, "slow disk")
+				note(d.Full, "full")
+				note(d.ReadError > 0 && d.WriteError == 0, "read errors")
+				note(d.ReadError == 0 && d.WriteError > 0, "write errors")
+				note(d.ReadError > 0 && d.WriteError > 0, "both errors")
+				note(d.SyncError > 0, "sync errors")
+				note(d.IgnoreSync > 0, "ignored syncs")
+				note(d.Corrupt > 0, "corruption")
+			}
+			if n := len(f.processes()); n > 0 {
+				note(n == 1, "one node")
+				note(n > 1 && n < 5, "some nodes")
+				note(n == 5, "all nodes")
+			}
+		}
+	}
+	const effects = 24
+	if len(seen) != effects {
+		t.Errorf("%d effects, want %d: %v", len(seen), effects, seen)
+	}
+	for name, n := range seen {
+		if n < 10 {
+			t.Errorf("%s comes up only %d times", name, n)
 		}
 	}
 }

@@ -272,7 +272,7 @@ func (f *Fault) validate(nodes int) error {
 		set++
 		errs = append(errs, validNode(f.Flip.Node, nodes))
 		if f.Flip.Bits < 1 || f.Flip.Bits > maxFlipBits {
-			errs = append(errs, fmt.Errorf("Bits is %d, want between 1 and %d", f.Flip.Bits, maxFlipBits))
+			errs = append(errs, fmt.Errorf("a flip of %d bits, want between 1 and %d", f.Flip.Bits, maxFlipBits))
 		}
 		if f.For != 0 {
 			errs = append(errs, errors.New("a bit flip has no duration"))
