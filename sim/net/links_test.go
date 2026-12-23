@@ -1,6 +1,7 @@
 package net
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -109,5 +110,30 @@ func TestShapesLeaveTheirArgumentsAlone(t *testing.T) {
 	Split(a, b)
 	if !slices.Equal(a, ids(1, 0)) || !slices.Equal(b, ids(4, 3)) || a[:3][2] != 0 || b[:3][2] != 0 {
 		t.Fatalf("arguments changed: %v %v", a[:3], b[:3])
+	}
+}
+
+func TestLinkText(t *testing.T) {
+	for _, l := range []Link{{0, 1}, {12, 3}} {
+		b, err := json.Marshal([]Link{l})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []Link
+		if err := json.Unmarshal(b, &got); err != nil || len(got) != 1 || got[0] != l {
+			t.Errorf("%v became %s and then %v, %v", l, b, got, err)
+		}
+	}
+	if b, err := (Link{12, 3}).MarshalText(); err != nil || string(b) != "n12>n3" {
+		t.Errorf("got %q, %v", b, err)
+	}
+	if b, err := (Link{1, 1}).MarshalText(); err == nil {
+		t.Errorf("a link to itself became %q", b)
+	}
+	for _, bad := range []string{"", ">", "n0", "n0>", ">n1", "0>1", "n0>n0", "n-1>n0", "n0>n1>n2", "n0>n1 ", "n+1>n2", "n01>n2", "nn1>n2", "n0>n99999999999999999999"} {
+		l := Link{7, 8}
+		if err := l.UnmarshalText([]byte(bad)); err == nil || l != (Link{7, 8}) {
+			t.Errorf("%q became %v, %v", bad, l, err)
+		}
 	}
 }

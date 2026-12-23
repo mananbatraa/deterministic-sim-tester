@@ -615,6 +615,35 @@ func TestFlipBits(t *testing.T) {
 	}
 }
 
+func TestFlipBitsPicksAFile(t *testing.T) {
+	hit := map[string]int{}
+	for seed := range uint64(60) {
+		r := newRig(t, seed, Config{})
+		if err := r.disks.FlipBits(0, "", 1); !errors.Is(err, ErrNotExist) {
+			t.Fatalf("empty disk: %v", err)
+		}
+		r.create("empty", "")
+		r.create("a", "aaaa")
+		r.create("b", "bbbb")
+		r.create("unsynced", "cccc")
+		r.mustSync("")
+		r.mustSync("empty")
+		if err := r.disks.FlipBits(0, "", 1); !errors.Is(err, ErrNotExist) {
+			t.Fatalf("no durable content: %v", err)
+		}
+		r.mustSync("a")
+		r.mustSync("b")
+		r.must(r.disks.FlipBits(0, "", 1))
+		for name, content := range map[string]string{"empty": "", "a": "aaaa", "b": "bbbb", "unsynced": "cccc"} {
+			b, _ := r.disks.Content(0, name)
+			hit[name] += differingBits(t, content, string(b))
+		}
+	}
+	if hit["a"] < 15 || hit["b"] < 15 || hit["a"]+hit["b"] != 60 {
+		t.Errorf("flips per file: %v", hit)
+	}
+}
+
 // Every outcome that the rules allow must come up, and no other.
 func TestCrashOutcomes(t *testing.T) {
 	for _, tt := range []struct {

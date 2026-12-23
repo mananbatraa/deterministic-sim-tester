@@ -48,7 +48,9 @@ type Fault struct {
 // Cut returns a fault that blocks links in the direction they point.
 func Cut(name string, links []Link) Fault { return Fault{Name: name, Links: links, Block: true} }
 
-func (f *Fault) validate(nodes int) error {
+// Validate checks the fault for a run with the given number of nodes. Inject
+// does so too.
+func (f *Fault) Validate(nodes int) error {
 	var linkErr error
 	if f.Everywhere {
 		if len(f.Links) > 0 {
@@ -139,7 +141,7 @@ func (n *Network) Inject(f Fault) (sim.FaultID, error) {
 	if f.Name == "" {
 		f.Name = "network fault"
 	}
-	if err := f.validate(len(n.sim.Nodes())); err != nil {
+	if err := f.Validate(len(n.sim.Nodes())); err != nil {
 		return 0, fmt.Errorf("net: fault %q: %w", f.Name, err)
 	}
 	f.Links = normalize(slices.Clone(f.Links))

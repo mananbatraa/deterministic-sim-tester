@@ -9,6 +9,7 @@ import (
 
 	"github.com/mananbatraa/deterministic-sim-tester/internal/model"
 	"github.com/mananbatraa/deterministic-sim-tester/sim"
+	"github.com/mananbatraa/deterministic-sim-tester/sim/rng"
 )
 
 // Fault makes the disks of some nodes worse for a while. The effects of
@@ -49,7 +50,9 @@ type Fault struct {
 	Bandwidth int64
 }
 
-func (f *Fault) validate(nodes int) error {
+// Validate checks the fault for a run with the given number of nodes. Inject
+// does so too.
+func (f *Fault) Validate(nodes int) error {
 	var errs []error
 	switch {
 	case f.Everywhere && len(f.Nodes) > 0:
@@ -146,7 +149,7 @@ func (ds *Disks) Inject(f Fault) (sim.FaultID, error) {
 	if f.Name == "" {
 		f.Name = "disk fault"
 	}
-	if err := f.validate(len(ds.sim.Nodes())); err != nil {
+	if err := f.Validate(len(ds.sim.Nodes())); err != nil {
 		return 0, fmt.Errorf("disk: fault %q: %w", f.Name, err)
 	}
 	f.Nodes = slices.Clone(f.Nodes)
@@ -192,10 +195,18 @@ func (ds *Disks) ActiveFaults() []sim.FaultID {
 // file, as a decaying disk does. The node may be up or down. A running node
 // sees the damage at once, except in sectors with unsynced changes, which the
 // next sync replaces. It is traced as a fault that begins and ends at once.
+//
+// An empty name picks one of the durable files that have content. If there is
+// none, FlipBits returns an error that wraps ErrNotExist.
 func (ds *Disks) FlipBits(id sim.NodeID, name string, count int) error {
 	d := ds.lookup(id)
 	var f *file
+	var r *rng.Rand
 	if d != nil {
+		r = d.r.Fork(fmt.Sprintf("flip/%d", d.flips+1))
+		if name == "" {
+			name = pickFile(r.Fork("file"), d.saved)
+		}
 		f = d.saved.lookup(name)
 	}
 	switch {
@@ -207,7 +218,6 @@ func (ds *Disks) FlipBits(id sim.NodeID, name string, count int) error {
 		return fmt.Errorf("disk: flip bits of %q on %v: the durable file is empty", name, id)
 	}
 	d.flips++
-	r := d.r.Fork(fmt.Sprintf("flip/%d", d.flips))
 	bits := make([]int, count)
 	for i := range bits {
 		bits[i] = r.Intn(len(f.durable) * 8)
@@ -216,4 +226,18 @@ func (ds *Disks) FlipBits(id sim.NodeID, name string, count int) error {
 	d.stats.FlippedBits += uint64(count)
 	ds.sim.EndFault(ds.sim.BeginFault("bit flip", fmt.Sprintf("%v %s: bits %v", id, name, bits)))
 	return nil
+}
+
+// pickFile returns the name of a random file with durable content, or "".
+func pickFile(r *rng.Rand, files directory) string {
+	var names []string
+	for _, e := range files {
+		if len(e.file.durable) > 0 {
+			names = append(names, e.name)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return rng.Pick(r, names)
 }

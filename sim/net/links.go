@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/mananbatraa/deterministic-sim-tester/sim"
@@ -18,6 +19,34 @@ type Link struct {
 
 // String formats the link as "n0>n1".
 func (l Link) String() string { return l.From.String() + ">" + l.To.String() }
+
+// MarshalText implements encoding.TextMarshaler with the format of String.
+func (l Link) MarshalText() ([]byte, error) {
+	if err := l.validate(); err != nil {
+		return nil, fmt.Errorf("net: %w", err)
+	}
+	return []byte(l.String()), nil
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (l *Link) UnmarshalText(text []byte) error {
+	from, to, _ := strings.Cut(string(text), ">")
+	a, okA := parseNode(from)
+	b, okB := parseNode(to)
+	got := Link{a, b}
+	if !okA || !okB || got.validate() != nil {
+		return fmt.Errorf(`net: %q is not a link such as "n0>n1"`, text)
+	}
+	*l = got
+	return nil
+}
+
+// parseNode reads a node ID in the exact form that its String method writes.
+func parseNode(s string) (sim.NodeID, bool) {
+	n, err := strconv.Atoi(strings.TrimPrefix(s, "n"))
+	id := sim.NodeID(n)
+	return id, err == nil && id.String() == s
+}
 
 func (l Link) validate() error {
 	if l.From < 0 || l.To < 0 {

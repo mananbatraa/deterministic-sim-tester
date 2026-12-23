@@ -30,7 +30,9 @@ type Fault struct {
 	Drift PPB
 }
 
-func (f *Fault) validate(nodes int) error {
+// Validate checks the fault for a run with the given number of nodes. Inject
+// does so too.
+func (f *Fault) Validate(nodes int) error {
 	var errs []error
 	switch {
 	case f.Everywhere && len(f.Nodes) > 0:
@@ -89,7 +91,7 @@ func (c *Clocks) Inject(f Fault) (sim.FaultID, error) {
 	if f.Name == "" {
 		f.Name = "clock fault"
 	}
-	if err := f.validate(len(c.sim.Nodes())); err != nil {
+	if err := f.Validate(len(c.sim.Nodes())); err != nil {
 		return 0, fmt.Errorf("clock: fault %q: %w", f.Name, err)
 	}
 	f.Nodes = slices.Clone(f.Nodes)
