@@ -81,10 +81,10 @@ ctx.Disk().Sync("log", func(ctx sim.Context, err error) {
 ```
 
 [`targets/wal`](targets/wal/wal.go) puts it to work: a write-ahead log that
-survives all of this over 1000 seeds, and six versions of it with one mistake
+survives all of this except silent damage over 1000 seeds, and six versions of it with one mistake
 each, such as acknowledging before the sync, forgetting to sync the directory, or
 retrying a failed sync the way PostgreSQL did until 2018. The simulator finds a
-run that loses data for every one of them; depending on the bug, 11% to 88% of the
+run that loses data for every one of them; depending on the bug, 6% to 81% of the
 seeds do.
 
 ### Simulated clocks
@@ -94,9 +94,49 @@ clock that is also off and can jump. Timers follow the node's own clock and
 move when its speed changes, so a lease can outlive its deadline because the
 holder's clock is slow.
 
+### Fault plans and swarm testing
+
+[`fault`](fault) decides what goes wrong, and when. One call gives every seed its
+own mix of partitions, bad links, crashes, pauses, clock and disk faults:
+
+```go
+plan, err := fault.Unleash(s, fault.Profile{End: 30 * time.Second, MaxDown: fault.Minority(5)})
+```
+
+Each seed uses a random half of the kinds, because runs in which everything
+breaks at once hide the bugs that need one thing to break for long enough. At
+`End` everything heals, and the system has to recover. A plan is plain data; this
+one was written by hand and replays exactly like a generated one:
+
+```json
+{
+  "heal": "10s",
+  "faults": [
+    {"at": "50ms", "for": "2s", "crash": [0]},
+    {"at": "1s", "for": "3s", "net": {"links": ["n0>n1", "n1>n0"], "block": true}},
+    {"at": "2.5s", "clock": {"nodes": [1], "jump": "-5s"}}
+  ]
+}
+```
+
+The code under test can offer its own rare paths, as in FoundationDB:
+`if ctx.Buggify("flush early") { ... }` is false in normal runs and sometimes true
+under a plan.
+
+[`invariant`](invariant) says what must hold: `Always` after every event,
+`Eventually` and `Settles` within a deadline after healing.
+
+```go
+checks := invariant.New(s)
+var leaders invariant.Fixed[uint64, sim.NodeID] // one leader per term
+checks.Always("one leader per term", func() error { return leaders.Observe(term, leader) })
+checks.Settles("replicas agree", plan.Heal, time.Minute, func() error { /* ... */ })
+```
+
 [`targets/pingpong`](targets/pingpong/pingpong.go) is the tutorial protocol:
 exactly-once pings through loss, duplication, crashes and partitions, checked
-over 300 seeds each on a simple and on a hostile network.
+over 300 seeds on a simple network, and 300 more on a hostile one under generated
+faults.
 
 In the token-ring benchmark the engine handles about 2 million events per
 second on one core of a cloud VM (`go test -bench . ./sim`).
@@ -104,8 +144,8 @@ second on one core of a cloud VM (`go test -bench . ./sim`).
 The same seed gives the same hash on amd64, arm64 and 32-bit x86; CI checks all
 three.
 
-Still to come: fault plans, the linearizability checker, the CLI, the shrinker, the WebAssembly engine for
-real services, and the viewer.
+Still to come: the linearizability checker, the CLI, the shrinker, the
+WebAssembly engine for real services, and the viewer.
 
 ## Running real Go services
 

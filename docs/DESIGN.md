@@ -58,8 +58,8 @@ type Node interface {
 ```
 
 `Context` exposes `Now`, `Wall`, `Send`, `SetTimer`, `CancelTimer`, `Rand`,
-`Stable` (idealised durable storage), `Disk` (a realistic file system), `Logf`
-and `Failf`. A later milestone adds `Buggify`. Every event (boot, message delivery, timer,
+`Stable` (idealised durable storage), `Disk` (a realistic file system),
+`Buggify` (see below), `Logf` and `Failf`. Every event (boot, message delivery, timer,
 call into a node, scheduled harness action) is an entry in one priority queue
 ordered by `(virtual time, sequence number)`, so ties break
 deterministically. There are no goroutines inside a simulation, so a seed
@@ -178,6 +178,54 @@ calls `Sim.ClockChanged` and the pending timers are queued again. The arithmetic
 is exact (128-bit integers, no floats): a timer goes off at the first nanosecond
 at which the node's clock shows its deadline. Trace times are true times.
 
+### Fault plans (`fault`)
+
+A `Plan` is a list of timed faults, a time at which everything heals, and
+settings for Buggify. Each entry says when it begins, how long it lasts, and one
+thing to do: crash, kill or pause nodes, make links, clocks or disks worse, or
+flip bits on a disk. `Plan.Apply` checks the plan and schedules it.
+
+- **Plain data.** A plan has a JSON form for people (`"at": "1.5s"`,
+  `"links": ["n0>n1"]`), and a plan read back from JSON replays to the same
+  hash. Unknown fields are errors: a misspelt fault would silently not happen.
+- **Entries are independent.** Overlapping entries nest: a node stays down until
+  the last crash that wants it down has ended. So an entry can be removed or
+  shortened without changing what the others mean, which the shrinker relies on.
+- **Healing** ends all faults, restarts and resumes all nodes, sets the wall
+  clocks right and turns Buggify off. Packets and syncs that are under way keep
+  their delays.
+
+`Generate` draws a plan from a seed and a `Profile`.
+
+| Idea | How |
+|---|---|
+| Swarm testing | each plan uses each kind of fault with probability 1/2, with its own average number (1 to `MaxFaults`) and duration; `Steady` uses all kinds |
+| Arrival | faults of a kind form a Poisson process with exponential durations |
+| Independence | one random stream per kind, so switching a kind off leaves the others alone |
+| `MaxDown` | at most so many nodes crashed, killed or paused at once; the kinds share this limit, which is the one exception to independence |
+| Silent damage | kinds that destroy durable data without an error (lost syncs, corruption, bit flips) must be asked for, and hit the same `MaxDamaged` nodes for the whole run: no protocol survives them on every copy |
+| Clients | never fail themselves, but end up on either side of a partition or see both |
+
+The plan does not come from a stream of the run but from the seed directly, so
+that a run with a generated plan has the same hash as one with the same plan read
+from a file.
+
+**Buggify.** `ctx.Buggify("name")` marks a place where the code under test can take
+a rare but correct path. In each run a random part of the points is active, and
+an active point says yes with some probability. Every point has one stream per
+node. `Only` lists the active points explicitly, for shrinking. Without a plan it is
+always false and leaves no mark on the run.
+
+### Invariants (`invariant`)
+
+`Always` checks a property after every event. `Eventually` wants a condition to
+hold at some moment within a deadline, `Settles` wants it to hold from the deadline
+on. Both start counting at a given time, normally when the plan heals.
+`Pending` names those that the run was too short to decide. `Fixed` (a key
+never changes its value) and `Monotonic` (a value never goes down) keep the history
+that such properties need. A `Failure` carries the name of its check, so that the
+shrinker can insist on the same one.
+
 ### Engine 2: WebAssembly engine (`wasm/`) for real Go code
 
 Real services use goroutines, channels, `time.Now`, `time.After` and
@@ -222,7 +270,7 @@ layer only. Adding a clock seam to raft-kv-store is part of the plan.
 | `fault` | Fault schedule (timed list of fault events), nemesis generators, swarm testing (each seed enables a random subset of fault types), BUGGIFY knobs |
 | `history` | Client operation history (invoke/ok/fail/info), models (register, KV, CAS, queue) |
 | `lincheck` | Linearizability checker: Wing-Gong-Lowe search with memoization, per-key partitioning (P-compositionality), counterexample extraction; cross-checked against porcupine in tests |
-| `invariant` | Online invariant checks evaluated after every event |
+| `invariant` | Safety checks after every event, liveness checks with a deadline, history for the usual shapes of invariants |
 | `trace` | Structured trace of every event with Lamport clocks, trace hash, first-divergence comparison; JSONL output comes with the CLI |
 | `internal/eventq` | Pending-event queue: total order by (time, sequence), O(log n) removal by handle |
 | `internal/canon` | Canonical bytes of any Go value, for payload digests |
