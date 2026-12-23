@@ -226,6 +226,53 @@ never changes its value) and `Monotonic` (a value never goes down) keep the hist
 that such properties need. A `Failure` carries the name of its check, so that the
 shrinker can insist on the same one.
 
+### Client histories (`history`)
+
+A history lists what clients asked for and what they were told, with Jepsen's
+three outcomes: `ok` with a reply, `fail` (certainly no effect, ever) and `info`
+(nobody knows: every timeout). The simulator runs one event at a time, so the
+recorder can number invocations and completions exactly. These positions, not the
+times, decide what happened before what. After an `info` the client continues as a new process,
+because the old operation may still be at work. Calls and replies are plain strings,
+so that a history has one JSON form for every target, the CLI and the viewer;
+a history read from a file must be one that a recorder could have written.
+
+### Linearizability (`lincheck`)
+
+A model is a sequential object: an initial state, a step function that
+accepts or refuses a reply, and a key that identifies a state. There are models for registers
+with compare-and-swap, a key-value store, queues and locks.
+
+The checker is a depth-first search in the manner of Wing and Gong, with Lowe's
+memo of (operations done, state). Keys are checked apart. The set of operations done is stored
+as the number of full words before it and the few words after them, so that a history of
+50,000 operations takes memory in proportion to its length.
+
+Operations with unknown outcome are what makes such a search explode, and
+fault injection makes many of them. They are therefore not part of the ordinary search tree. A
+node first tries every known operation. Only when none of them leads on does it look at the states
+that unknown operations can bring about, one more at a time, so that those that use the fewest come first.
+A memo entry holds the smallest sets of unknown operations with which a state was
+reached, and a larger set is not looked at again: whatever it can explain, the
+smaller one can too. Of equal unknown operations the one invoked first is used
+first. In the hardest random histories of the tests this took the search from 690,000
+steps to 51,000.
+
+The budget is counted in steps and not in seconds, because a verdict that
+depends on the machine would not be deterministic. When it runs out the verdict
+is "unknown", never "fine". Queues are the case where that happens: their state is the
+order of everything in them, so few paths meet again. Distinct values help.
+
+A counterexample names the *culprit*: the first reply that nothing can
+explain, given what was known when it came. The history is cut off at one reply after the
+other (by halves) to find it, with later replies treated as unknown. It also has the longest order that is possible
+and the operations that are stuck after it, each of which the model refuses.
+
+Tests compare the verdicts with porcupine and with a brute-force search that
+shares no code with the checker, replay every order that is offered as evidence, and check
+every claim of every counterexample, over 48,000 small random histories, 3,200
+larger ones and a fuzz target.
+
 ### Engine 2: WebAssembly engine (`wasm/`) for real Go code
 
 Real services use goroutines, channels, `time.Now`, `time.After` and
@@ -268,8 +315,8 @@ layer only. Adding a clock seam to raft-kv-store is part of the plan.
 | `sim/disk` | Simulated disk: page cache vs durable state, fsync, crash drops unsynced data, torn writes at sector granularity, bit flips, ENOSPC, latency |
 | `sim/clock` | Per-node clocks with offset, drift and jumps on top of the global virtual time |
 | `fault` | Fault schedule (timed list of fault events), nemesis generators, swarm testing (each seed enables a random subset of fault types), BUGGIFY knobs |
-| `history` | Client operation history (invoke/ok/fail/info), models (register, KV, CAS, queue) |
-| `lincheck` | Linearizability checker: Wing-Gong-Lowe search with memoization, per-key partitioning (P-compositionality), counterexample extraction; cross-checked against porcupine in tests |
+| `history` | Client operation history (invoke/ok/fail/info): recorder, validation, JSON |
+| `lincheck` | Models (register with CAS, KV, queue, lock) and the linearizability checker: Wing-Gong-Lowe search with memoization, per-key partitioning (P-compositionality), counterexample extraction; cross-checked against porcupine in tests |
 | `invariant` | Safety checks after every event, liveness checks with a deadline, history for the usual shapes of invariants |
 | `trace` | Structured trace of every event with Lamport clocks, trace hash, first-divergence comparison; JSONL output comes with the CLI |
 | `internal/eventq` | Pending-event queue: total order by (time, sequence), O(log n) removal by handle |
@@ -278,6 +325,7 @@ layer only. Adding a clock seam to raft-kv-store is part of the plan.
 | `internal/model` | Arithmetic shared by the simulated devices: latency distribution, transfer times, saturating sums |
 | `targets/wal` | Write-ahead log on the simulated disk, with six planted storage bugs that the tests must find |
 | `targets/pingpong` | Tutorial protocol: exactly-once pings over a bad network with crashes |
+| `targets/register` | A server with named registers and its clients, checked for linearizability, with four planted server bugs and one mistake of the test harness |
 | `shrink` | Delta debugging (ddmin) over fault schedule and workload, plus time compression of the schedule; every candidate is a full deterministic replay |
 | `wasm` | wazero host: virtual clock/sleep/rand, host-call bridge for network, disk, history and trace |
 | `guest` | SDK linked into wasm targets: simulated `net.Listener`/`net.Conn`, file storage, client workload hooks |

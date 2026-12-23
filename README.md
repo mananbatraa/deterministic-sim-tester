@@ -133,6 +133,50 @@ checks.Always("one leader per term", func() error { return leaders.Observe(term,
 checks.Settles("replicas agree", plan.Heal, time.Minute, func() error { /* ... */ })
 ```
 
+### Linearizability
+
+[`history`](history) records what clients asked for and what they were told.
+[`lincheck`](lincheck) decides whether a system that does one thing at a time could
+have given the same answers:
+
+```go
+rec := history.NewRecorder(s.Now)
+id := rec.Invoke(client, history.Call{Do: history.Write, Key: "x", Value: "1"})
+// ... later: rec.OK(id, reply), or rec.Info(id, "timeout") if nobody knows ...
+res, err := lincheck.Check(lincheck.Register("0"), rec.History(), lincheck.Options{})
+if ce := res.Counterexample(); ce != nil {
+	fmt.Print(ce.Explain())
+}
+```
+
+There are models for registers with compare-and-swap, key-value stores, queues
+and locks. A violation comes with evidence: the first reply that nothing can explain,
+the longest order that is possible, and what is stuck after it. This one is
+from the tested [example](lincheck/example_test.go):
+
+```
+register "x" is not linearizable.
+No order explains the reply to
+  #2 c2 [4ms, 5ms] read(x) = "old"
+The longest order that is possible:
+  #0 c1 [1ms, ...] write(x, "new") = ?
+  #1 c2 [2ms, 3ms] read(x) = "new"
+The state is then "new", #2 has to be next, and none of these can be:
+  #2 c2 [4ms, 5ms] read(x) = "old"
+```
+
+The verdicts agree with [porcupine](https://github.com/anishathalye/porcupine) and with a
+brute-force search on tens of thousands of random histories. The checker handles about a
+million operations per second when a history is easy, and many timeouts at once,
+which is what fault injection produces and what makes the problem hard.
+
+[`targets/register`](targets/register/register.go) uses it: three clients and a
+server under generated faults. The correct server passes 300 seeds with 61,000
+operations, of which 4,200 timed out. Each planted bug is found: carrying out repeated
+requests twice (96% of the seeds), answering before storing (10%), reading from a stale
+cache (8%), and forgetting after a crash which requests were done (3%). The fifth is a mistake of the test itself, which
+records a timeout as a failure and so blames a correct server.
+
 [`targets/pingpong`](targets/pingpong/pingpong.go) is the tutorial protocol:
 exactly-once pings through loss, duplication, crashes and partitions, checked
 over 300 seeds on a simple network, and 300 more on a hostile one under generated
@@ -144,7 +188,7 @@ second on one core of a cloud VM (`go test -bench . ./sim`).
 The same seed gives the same hash on amd64, arm64 and 32-bit x86; CI checks all
 three.
 
-Still to come: the linearizability checker, the CLI, the shrinker, the
+Still to come: the CLI, the shrinker, the
 WebAssembly engine for real services, and the viewer.
 
 ## Running real Go services
