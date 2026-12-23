@@ -5,12 +5,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mananbatraa/deterministic-sim-tester/fault"
-	"github.com/mananbatraa/deterministic-sim-tester/invariant"
 	"github.com/mananbatraa/deterministic-sim-tester/sim"
-	"github.com/mananbatraa/deterministic-sim-tester/sim/clock"
 	"github.com/mananbatraa/deterministic-sim-tester/sim/net"
 	"github.com/mananbatraa/deterministic-sim-tester/sim/rng"
+	"github.com/mananbatraa/deterministic-sim-tester/target"
 	"github.com/mananbatraa/deterministic-sim-tester/trace"
 )
 
@@ -30,8 +28,6 @@ func (l *lossy) Route(_ sim.Packet, buf []time.Duration) ([]time.Duration, strin
 	}
 	return buf, ""
 }
-
-const pings = 40
 
 // chaos sets up a client and a server on a bad network, with random crashes
 // during the first ten seconds.
@@ -114,64 +110,23 @@ func TestChaosIsDeterministic(t *testing.T) {
 	}
 }
 
-const healed = 10 * time.Second
-
-// swarm sets up a client and a server on a network that loses, repeats and
-// reorders packets, and lets a random mix of faults loose on them until healed.
-// After that every ping must get through.
-func swarm(s *sim.Sim) error {
-	server := s.AddNode("server", func(sim.NodeID) sim.Node { return NewServer() })
-	client := s.AddNode("client", func(sim.NodeID) sim.Node { return NewClient(server, pings, 100*time.Millisecond) })
-	if _, err := fault.Unleash(s, fault.Profile{End: healed}); err != nil {
-		return err
-	}
-	checks := invariant.New(s)
-	var counted invariant.Monotonic[sim.NodeID, uint64]
-	checks.Always("the server never forgets a ping", func() error {
-		if n, ok := s.Node(server).(*Server); ok {
-			return counted.Observe(server, n.Last())
-		}
-		return nil
-	})
-	checks.Settles("every ping is confirmed", healed, time.Minute, func() error {
-		c, okC := s.Node(client).(*Client)
-		n, okS := s.Node(server).(*Server)
-		if !okC || !okS || c.Acked() != pings || n.Last() != pings {
-			return invariant.ErrNotYet
-		}
-		return nil
-	})
-	return nil
-}
-
-func swarmConfig(t *testing.T, seed uint64) sim.Config {
-	t.Helper()
-	network, err := net.New(net.Config{Default: net.Hostile()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	clocks, err := clock.New(clock.Config{MaxDrift: 100 * clock.PPM})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return sim.Config{Seed: seed, MaxTime: 10 * time.Minute, Network: network, Clock: clocks}
-}
-
 func TestSurvivesSwarm(t *testing.T) {
 	var total net.LinkStats
 	var crashes, pauses uint64
 	rare := map[string]uint64{}
+	tgt := Target()
 	for seed := range uint64(300) {
-		s, err := sim.New(swarmConfig(t, seed))
+		r, err := target.New(&tgt, target.Spec{Seed: seed}, target.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := swarm(s); err != nil {
+		rep, err := r.Finish()
+		if err != nil {
 			t.Fatal(err)
 		}
-		res := s.Run()
-		if res.Failure != nil {
-			t.Fatalf("seed %d: %v\n%s", seed, res.Failure, res.Failure.Stack)
+		s, res := r.Sim(), rep.Result
+		if rep.Outcome != target.Pass {
+			t.Fatalf("seed %d: %s: %v %v", seed, rep.Outcome, rep.Failure, rep.Undecided)
 		}
 		if res.Reason != sim.StopIdle {
 			t.Fatalf("seed %d: stopped by %v at %v", seed, res.Reason, res.Time)
@@ -205,12 +160,16 @@ func TestSurvivesSwarm(t *testing.T) {
 
 func TestSwarmIsDeterministic(t *testing.T) {
 	seen := map[trace.Hash]bool{}
+	tgt := Target()
 	for seed := range uint64(30) {
-		res, err := sim.CheckDeterminism(swarmConfig(t, seed), swarm)
+		rep, err := target.Execute(&tgt, target.Spec{Seed: seed}, target.Options{CheckDeterminism: true})
 		if err != nil {
 			t.Fatal(err)
 		}
-		seen[res.Hash] = true
+		if rep.Outcome != target.Pass {
+			t.Fatalf("seed %d: %v", seed, rep.Failure)
+		}
+		seen[rep.Result.Hash] = true
 	}
 	if len(seen) != 30 {
 		t.Errorf("30 seeds gave %d executions", len(seen))

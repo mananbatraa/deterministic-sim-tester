@@ -1,92 +1,45 @@
 package register
 
 import (
-	"errors"
 	"reflect"
 	"testing"
 	"time"
 
-	"github.com/mananbatraa/deterministic-sim-tester/fault"
 	"github.com/mananbatraa/deterministic-sim-tester/history"
-	"github.com/mananbatraa/deterministic-sim-tester/lincheck"
 	"github.com/mananbatraa/deterministic-sim-tester/sim"
-	"github.com/mananbatraa/deterministic-sim-tester/sim/clock"
-	"github.com/mananbatraa/deterministic-sim-tester/sim/net"
+	"github.com/mananbatraa/deterministic-sim-tester/target"
 	"github.com/mananbatraa/deterministic-sim-tester/trace"
 )
 
-const (
-	healed = 10 * time.Second
-	end    = 15 * time.Second
-)
-
-func config(t *testing.T, seed uint64) sim.Config {
+func run(t *testing.T, seed uint64, bug Bug) (target.Report, *sim.Sim) {
 	t.Helper()
-	network, err := net.New(net.Config{Default: net.Hostile()})
+	spec := target.Spec{Seed: seed}
+	if bug != None {
+		spec.Bug = bug.String()
+	}
+	tgt := Target()
+	r, err := target.New(&tgt, spec, target.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	clocks, err := clock.New(clock.Config{MaxDrift: 100 * clock.PPM})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return sim.Config{Seed: seed, MaxTime: time.Minute, Network: network, Clock: clocks}
-}
-
-// scenario sets up a server and three clients under random faults. The history
-// is stored in *out when the clients are done.
-func scenario(bug Bug, out *history.History) func(*sim.Sim) error {
-	return func(s *sim.Sim) error {
-		rec := history.NewRecorder(s.Now)
-		server := s.AddNode("server", func(sim.NodeID) sim.Node { return NewServer(bug) })
-		load := Workload{
-			Keys: []string{"x", "y"}, Think: 100 * time.Millisecond,
-			Retry: 150 * time.Millisecond, Timeout: time.Second, Until: end,
-		}
-		var clients []sim.NodeID
-		for _, name := range []string{"ann", "bob", "cy"} {
-			clients = append(clients, s.AddNode(name, func(sim.NodeID) sim.Node { return NewClient(bug, server, load, rec) }))
-		}
-		s.At(end+5*time.Second, "done", func() {
-			*out = rec.History()
-			s.Stop()
-		})
-		_, err := fault.Unleash(s, fault.Profile{Clients: clients, End: healed})
-		return err
-	}
-}
-
-func run(t *testing.T, seed uint64, bug Bug) (history.History, lincheck.Result, *sim.Sim) {
-	t.Helper()
-	s, err := sim.New(config(t, seed))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var h history.History
-	if err := scenario(bug, &h)(s); err != nil {
-		t.Fatal(err)
-	}
-	if res := s.Run(); res.Failure != nil || res.Reason != sim.StopRequested {
-		t.Fatalf("seed %d: stopped by %v: %v", seed, res.Reason, res.Failure)
-	}
-	res, err := lincheck.Check(lincheck.Register(Initial), h, lincheck.Options{})
+	rep, err := r.Finish()
 	if err != nil {
 		t.Fatalf("seed %d: %v", seed, err)
 	}
-	return h, res, s
+	return rep, r.Sim()
 }
 
 func TestCorrectServerIsLinearizable(t *testing.T) {
-	var ops, unknown, late, steps int
+	var ops, unknown, late int
 	var crashes, forgot uint64
 	for seed := range uint64(300) {
-		h, res, s := run(t, seed, None)
-		if err := res.Err(); err != nil {
-			var c *lincheck.Counterexample
-			if errors.As(err, &c) {
-				t.Fatalf("seed %d: %s", seed, c.Explain())
-			}
-			t.Fatalf("seed %d: %v", seed, err)
+		rep, s := run(t, seed, None)
+		if rep.Outcome != target.Pass || rep.Result.Reason != sim.StopRequested {
+			t.Fatalf("seed %d: %s: %v %v", seed, rep.Outcome, rep.Failure, rep.Undecided)
+		}
+		h := rep.History
+		if n := rep.Counter("operations answered") + rep.Counter("operations unknown"); n != len(h) {
+			t.Fatalf("seed %d: %d of %d operations counted: %v", seed, n, len(h), rep.Counters)
 		}
 		ops += len(h)
 		for i := range h {
@@ -100,15 +53,12 @@ func TestCorrectServerIsLinearizable(t *testing.T) {
 				t.Fatalf("seed %d: still waiting: %v", seed, &h[i])
 			}
 		}
-		for _, p := range res.Parts {
-			steps = max(steps, p.Steps)
-		}
 		crashes += s.Stats().Crashes
 		for _, p := range s.BuggifyPoints() {
 			forgot += p.Fired
 		}
 	}
-	t.Logf("%d operations, %d with an unknown outcome, %d answered after healing; at most %d steps per key", ops, unknown, late, steps)
+	t.Logf("%d operations, %d with an unknown outcome, %d answered after healing", ops, unknown, late)
 	// A test that never hits its faults proves nothing.
 	if unknown < 500 || crashes < 100 || forgot < 100 || late < 300*30 {
 		t.Errorf("too quiet: %d unknown, %d crashes, %d answers forgotten, %d late answers", unknown, crashes, forgot, late)
@@ -122,15 +72,15 @@ func TestFindsEveryBug(t *testing.T) {
 			t.Parallel()
 			found := 0
 			for seed := range uint64(seeds) {
-				_, res, _ := run(t, seed, bug)
-				if res.Verdict == lincheck.Unknown {
-					t.Errorf("seed %d: no verdict", seed)
-				}
-				if res.Verdict != lincheck.Illegal {
+				rep, _ := run(t, seed, bug)
+				switch {
+				case rep.Outcome == target.Pass:
 					continue
+				case rep.Outcome == target.Unknown || rep.Failure.Oracle != target.OracleLinearizability:
+					t.Fatalf("seed %d: %s: %v %v", seed, rep.Outcome, rep.Failure, rep.Undecided)
 				}
 				if found++; found == 1 {
-					t.Logf("seed %d: %s", seed, res.Counterexample().Explain())
+					t.Logf("seed %d: %s", seed, rep.Failure.Detail)
 				}
 			}
 			t.Logf("%d of %d seeds find it", found, seeds)
@@ -145,16 +95,19 @@ func TestFindsEveryBug(t *testing.T) {
 // with the same evidence.
 func TestRunsAreDeterministic(t *testing.T) {
 	hashes := map[trace.Hash]bool{}
+	tgt := Target()
 	for seed := range uint64(30) {
-		var h history.History
-		res, err := sim.CheckDeterminism(config(t, seed), scenario(NoDedup, &h))
+		spec := target.Spec{Seed: seed, Bug: NoDedup.String()}
+		rep, err := target.Execute(&tgt, spec, target.Options{CheckDeterminism: true})
 		if err != nil {
 			t.Fatal(err)
 		}
-		hashes[res.Hash] = true
-		h1, r1, _ := run(t, seed, NoDedup)
-		h2, r2, _ := run(t, seed, NoDedup)
-		if !reflect.DeepEqual(h, h1) || !reflect.DeepEqual(h1, h2) || !reflect.DeepEqual(r1, r2) {
+		if rep.Failure != nil && rep.Failure.Oracle == target.OracleDeterminism {
+			t.Fatal(rep.Failure.Detail)
+		}
+		hashes[rep.Result.Hash] = true
+		again, _ := run(t, seed, NoDedup)
+		if !reflect.DeepEqual(rep, again) {
 			t.Fatalf("seed %d: two runs differ", seed)
 		}
 	}

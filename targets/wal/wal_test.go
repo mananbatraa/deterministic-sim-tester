@@ -4,99 +4,33 @@ import (
 	"bytes"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/mananbatraa/deterministic-sim-tester/fault"
-	"github.com/mananbatraa/deterministic-sim-tester/invariant"
 	"github.com/mananbatraa/deterministic-sim-tester/sim"
-	"github.com/mananbatraa/deterministic-sim-tester/sim/disk"
+	"github.com/mananbatraa/deterministic-sim-tester/target"
 	"github.com/mananbatraa/deterministic-sim-tester/trace"
 )
 
-const (
-	ms     = time.Millisecond
-	healed = 2 * time.Second // the end of all faults
-	// The end of the workload. Syncs that began before healing keep their delay
-	// and queue behind each other, so recovery can take seconds.
-	runEnd = 12 * time.Second
-)
-
-// scenario appends values of random sizes while a random mix of faults hits the
-// disk and the node. When they are over the log must take values again. It ends
-// with one more power failure, after which everything acknowledged must be there.
-func scenario(bug Bug, out **Checker) func(s *sim.Sim) error {
-	// Kinds that damage data silently are left out: a single copy cannot
-	// survive them.
-	return scenarioWith(bug, out, fault.Profile{End: healed})
-}
-
-func scenarioWith(bug Bug, out **Checker, faults fault.Profile) func(s *sim.Sim) error {
-	return func(s *sim.Sim) error {
-		check := NewChecker(s, 0)
-		if out != nil {
-			*out = check
-		}
-		id := s.AddNode("log", func(sim.NodeID) sim.Node { return New(bug, check) })
-
-		load := s.Rand("load")
-		for at := time.Duration(0); at < runEnd; {
-			value := make([]byte, load.Intn(1500))
-			for i := range value {
-				value[i] = byte(load.Uint64())
-			}
-			s.Invoke(at, id, "append", func(ctx sim.Context, n sim.Node) { n.(*Log).Append(ctx, value) })
-			gap := 40 * ms
-			if at > healed {
-				gap = time.Second
-			}
-			at += load.Duration(0, gap)
-		}
-
-		if _, err := fault.Unleash(s, faults); err != nil {
-			return err
-		}
-		before := 0
-		s.At(healed, "note progress", func() { before = check.Stats().Acked })
-		invariant.New(s).Eventually("the log works after healing", healed+1, runEnd-healed, func() error {
-			if check.Stats().Acked == before {
-				return invariant.ErrNotYet
-			}
-			return nil
-		})
-		s.At(runEnd+healed, "final crash", func() { s.Crash(id); s.Restart(id) })
-		return nil
-	}
-}
-
-func config(t testing.TB, seed uint64) sim.Config {
+func run(t testing.TB, spec target.Spec) target.Report {
 	t.Helper()
-	f, err := disk.New(disk.HDD())
+	tgt := Target()
+	rep, err := target.Execute(&tgt, spec, target.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return sim.Config{Seed: seed, Disk: f}
-}
-
-func run(t testing.TB, seed uint64, bug Bug) (sim.Result, CheckerStats) {
-	t.Helper()
-	s, err := sim.New(config(t, seed))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var c *Checker
-	if err := scenario(bug, &c)(s); err != nil {
-		t.Fatal(err)
-	}
-	return s.Run(), c.Stats()
+	return rep
 }
 
 func TestCorrectLogNeverLosesAnything(t *testing.T) {
 	t.Parallel()
 	var total CheckerStats
 	for seed := range uint64(1000) {
-		res, st := run(t, seed, None)
-		if res.Failure != nil {
-			t.Fatalf("seed %d: %v\n%s", seed, res.Failure, res.Failure.Stack)
+		rep := run(t, target.Spec{Seed: seed})
+		if rep.Outcome != target.Pass {
+			t.Fatalf("seed %d: %s: %v %v", seed, rep.Outcome, rep.Failure, rep.Undecided)
+		}
+		st := CheckerStats{
+			Acked: rep.Counter("values acknowledged"), Recoveries: rep.Counter("recoveries"), Fatals: rep.Counter("fatal errors"),
 		}
 		if st.Acked == 0 || st.Recoveries < 2 {
 			t.Errorf("seed %d: nothing happened: %+v", seed, st)
@@ -118,16 +52,16 @@ func TestEveryPlantedBugIsFound(t *testing.T) {
 			t.Parallel()
 			found, first := 0, uint64(0)
 			for seed := range uint64(seeds) {
-				res, _ := run(t, seed, bug)
-				if res.Failure == nil {
+				rep := run(t, target.Spec{Seed: seed, Bug: bug.String()})
+				if rep.Outcome == target.Pass {
 					continue
 				}
-				if res.Failure.Kind != sim.FailAssertion {
-					t.Fatalf("seed %d: %v", seed, res.Failure)
+				if rep.Outcome != target.Fail || rep.Failure.Oracle != string(sim.FailAssertion) {
+					t.Fatalf("seed %d: %s: %v %v", seed, rep.Outcome, rep.Failure, rep.Undecided)
 				}
 				if found++; found == 1 {
 					first = seed
-					t.Logf("seed %d: %v", seed, res.Failure)
+					t.Logf("seed %d: %v", seed, rep.Failure)
 				}
 			}
 			t.Logf("%d of %d seeds find it, the first is %d", found, seeds, first)
@@ -144,16 +78,9 @@ func TestSilentDamageBreaksEvenTheCorrectLog(t *testing.T) {
 	for _, kind := range fault.DamagingKinds() {
 		found := 0
 		for seed := range uint64(50) {
-			s, err := sim.New(config(t, seed))
-			if err != nil {
-				t.Fatal(err)
-			}
-			profile := fault.Profile{End: healed, Kinds: []fault.Kind{fault.Crash, kind}, Steady: true, MaxDamaged: 1}
-			if err := scenarioWith(None, nil, profile)(s); err != nil {
-				t.Fatal(err)
-			}
-			if f := s.Run().Failure; f != nil {
-				if f.Kind != sim.FailAssertion {
+			rep := run(t, target.Spec{Seed: seed, Kinds: []fault.Kind{fault.Crash, kind}})
+			if f := rep.Failure; f != nil {
+				if f.Oracle != string(sim.FailAssertion) {
 					t.Fatalf("%s, seed %d: %v", kind, seed, f)
 				}
 				found++
@@ -168,14 +95,18 @@ func TestSilentDamageBreaksEvenTheCorrectLog(t *testing.T) {
 
 func TestRunsAreDeterministic(t *testing.T) {
 	hashes := map[trace.Hash]bool{}
+	tgt := Target()
 	for seed := range uint64(50) {
-		for _, bug := range []Bug{None, TrustCache} {
-			res, err := sim.CheckDeterminism(config(t, seed), scenario(bug, nil))
+		for _, bug := range []string{"", TrustCache.String()} {
+			rep, err := target.Execute(&tgt, target.Spec{Seed: seed, Bug: bug}, target.Options{CheckDeterminism: true})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if bug == None {
-				hashes[res.Hash] = true
+			if rep.Failure != nil && rep.Failure.Oracle == target.OracleDeterminism {
+				t.Fatal(rep.Failure.Detail)
+			}
+			if bug == "" {
+				hashes[rep.Result.Hash] = true
 			}
 		}
 	}

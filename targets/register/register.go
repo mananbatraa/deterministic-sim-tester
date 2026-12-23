@@ -41,13 +41,29 @@ const (
 	TimeoutIsFailure
 )
 
+var bugs = [...]struct{ name, about string }{
+	None:             {"none", "everything is correct"},
+	WriteBehind:      {"write-behind", "answers a write before it is stored"},
+	NoDedup:          {"no-dedup", "carries out a repeated request again"},
+	ForgetSessions:   {"forget-sessions", "forgets in a crash which requests were done"},
+	CachedReads:      {"cached-reads", "answers reads from a cache that can be stale"},
+	TimeoutIsFailure: {"timeout-is-failure", "a mistake of the test: records a timeout as 'nothing happened'"},
+}
+
 // String returns the bug's name.
 func (b Bug) String() string {
-	names := [...]string{"none", "write-behind", "no-dedup", "forget-sessions", "cached-reads", "timeout-is-failure"}
-	if int(b) < len(names) {
-		return names[b]
+	if int(b) < len(bugs) {
+		return bugs[b].name
 	}
 	return "unknown"
+}
+
+// About says in one line what the bug does.
+func (b Bug) About() string {
+	if int(b) < len(bugs) {
+		return bugs[b].about
+	}
+	return ""
 }
 
 // Bugs returns all planted bugs.
@@ -251,6 +267,7 @@ type Client struct {
 	req            Request
 	op             int
 	waiting        bool
+	answered       int
 	retry, timeout sim.TimerID
 	seen           map[string]string // the value of each key as far as known
 }
@@ -259,6 +276,9 @@ type Client struct {
 func NewClient(bug Bug, server sim.NodeID, load Workload, rec *history.Recorder) *Client {
 	return &Client{bug: bug, server: server, load: load, rec: rec, seen: map[string]string{}}
 }
+
+// Answered returns how many operations got an answer.
+func (c *Client) Answered() int { return c.answered }
 
 // Start begins with a pause.
 func (c *Client) Start(ctx sim.Context) {
@@ -336,6 +356,7 @@ func (c *Client) Receive(ctx sim.Context, _ sim.NodeID, msg sim.Message) {
 		return
 	}
 	c.waiting = false
+	c.answered++
 	ctx.CancelTimer(c.retry)
 	ctx.CancelTimer(c.timeout)
 	c.check(ctx, c.rec.OK(c.op, resp.Reply))

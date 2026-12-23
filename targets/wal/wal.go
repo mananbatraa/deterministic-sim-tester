@@ -43,13 +43,30 @@ const (
 	KeepPartial
 )
 
+var bugs = [...]struct{ name, about string }{
+	None:          {"none", "the log is correct"},
+	AckBeforeSync: {"ack-before-sync", "acknowledges a value before it is synced"},
+	NoDirSync:     {"no-dir-sync", "does not make the name of the log file durable"},
+	NoChecksum:    {"no-checksum", "trusts torn records in recovery"},
+	RetrySync:     {"retry-sync", "answers a failed sync with another sync, as PostgreSQL did until 2018"},
+	TrustCache:    {"trust-cache", "believes what the page cache shows after a restart"},
+	KeepPartial:   {"keep-partial", "carries on after half a record was written to a full disk"},
+}
+
 // String returns the bug's name.
 func (b Bug) String() string {
-	names := [...]string{"none", "ack-before-sync", "no-dir-sync", "no-checksum", "retry-sync", "trust-cache", "keep-partial"}
-	if int(b) < len(names) {
-		return names[b]
+	if int(b) < len(bugs) {
+		return bugs[b].name
 	}
 	return "unknown"
+}
+
+// About says in one line what the bug does.
+func (b Bug) About() string {
+	if int(b) < len(bugs) {
+		return bugs[b].about
+	}
+	return ""
 }
 
 // Bugs returns all planted bugs.
