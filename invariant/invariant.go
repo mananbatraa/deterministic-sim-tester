@@ -85,6 +85,24 @@ func (c *Checks) Settles(name string, from, within time.Duration, cond func() er
 	c.live(&liveness{name: name, from: from, deadline: model.AddTime(from, max(within, 0)), cond: cond, stays: true})
 }
 
+// Progress requires that a count goes up within a time that begins at from. Use
+// it to ask whether a system works again after its faults have healed. count must
+// never go down.
+func (c *Checks) Progress(name string, from, within time.Duration, count func() int) {
+	if count == nil {
+		c.s.AfterEvent(name, nil) // reports the misuse
+		return
+	}
+	noted, before := false, 0
+	c.s.At(from, "note progress: "+name, func() { noted, before = true, count() })
+	c.Eventually(name, from, within, func() error {
+		if !noted || count() <= before {
+			return fmt.Errorf("the count stays at %d", before)
+		}
+		return nil
+	})
+}
+
 func (c *Checks) live(l *liveness) {
 	if l.cond == nil {
 		c.s.AfterEvent(l.name, nil) // reports the misuse

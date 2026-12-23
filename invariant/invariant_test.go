@@ -237,3 +237,54 @@ func TestMonotonic(t *testing.T) {
 		t.Error("Forget dropped another key too")
 	}
 }
+
+func TestProgress(t *testing.T) {
+	tests := []struct {
+		name string
+		at   []time.Duration // when the count goes up
+		fail bool
+	}{
+		{"never", nil, true},
+		{"before only", []time.Duration{time.Second, 2 * time.Second}, true},
+		{"in time", []time.Duration{time.Second, 12 * time.Second}, false},
+		{"at the deadline", []time.Duration{15 * time.Second}, false},
+		{"too late", []time.Duration{16 * time.Second}, true},
+	}
+	for _, tt := range tests {
+		s, err := sim.New(sim.Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, at := range tt.at {
+			s.At(at, "count", func() { n++ })
+		}
+		s.At(20*time.Second, "end", func() {})
+		c := New(s)
+		c.Progress("it goes on", 10*time.Second, 5*time.Second, func() int { return n })
+		if p := c.Pending(); len(p) != 1 || p[0] != "it goes on" {
+			t.Errorf("%s: pending %q", tt.name, p)
+		}
+		res := s.Run()
+		if (res.Failure != nil) != tt.fail {
+			t.Errorf("%s: failure %v", tt.name, res.Failure)
+		}
+		if f := res.Failure; f != nil && (f.Check != "it goes on" || f.At != 15*time.Second) {
+			t.Errorf("%s: %v", tt.name, f)
+		}
+		if !tt.fail && len(c.Pending()) != 0 {
+			t.Errorf("%s: still pending", tt.name)
+		}
+	}
+}
+
+func TestProgressWithoutCount(t *testing.T) {
+	s, err := sim.New(sim.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	New(s).Progress("nothing", 0, time.Second, nil)
+	if f := s.Run().Failure; f == nil || f.Kind != sim.FailMisuse {
+		t.Errorf("failure %v", f)
+	}
+}
