@@ -13,7 +13,7 @@ import (
 // enginePackages are the packages that run inside a native simulation,
 // relative to the module root.
 var enginePackages = []string{
-	"sim", "sim/clock", "sim/disk", "sim/net", "sim/rng", "trace",
+	"fault", "invariant", "sim", "sim/clock", "sim/disk", "sim/net", "sim/rng", "trace",
 	"internal/canon", "internal/eventq", "internal/model", "targets/pingpong", "targets/wal",
 }
 
