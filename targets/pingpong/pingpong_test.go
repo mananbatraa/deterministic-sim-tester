@@ -1,14 +1,17 @@
 package pingpong
 
 import (
-	"errors"
 	"fmt"
 	"testing"
 	"time"
 
+	"github.com/mananbatraa/deterministic-sim-tester/fault"
+	"github.com/mananbatraa/deterministic-sim-tester/invariant"
 	"github.com/mananbatraa/deterministic-sim-tester/sim"
+	"github.com/mananbatraa/deterministic-sim-tester/sim/clock"
 	"github.com/mananbatraa/deterministic-sim-tester/sim/net"
 	"github.com/mananbatraa/deterministic-sim-tester/sim/rng"
+	"github.com/mananbatraa/deterministic-sim-tester/trace"
 )
 
 // lossy drops and duplicates packets on top of a random latency.
@@ -111,53 +114,67 @@ func TestChaosIsDeterministic(t *testing.T) {
 	}
 }
 
-// partitioned repeats chaos on a simulated network that also loses, repeats
-// and reorders packets, with the client and the server cut off from each other
-// now and then, in one direction or both.
-func partitioned(s *sim.Sim) error {
-	if err := chaos(s); err != nil {
+const healed = 10 * time.Second
+
+// swarm sets up a client and a server on a network that loses, repeats and
+// reorders packets, and lets a random mix of faults loose on them until healed.
+// After that every ping must get through.
+func swarm(s *sim.Sim) error {
+	server := s.AddNode("server", func(sim.NodeID) sim.Node { return NewServer() })
+	client := s.AddNode("client", func(sim.NodeID) sim.Node { return NewClient(server, pings, 100*time.Millisecond) })
+	if _, err := fault.Unleash(s, fault.Profile{End: healed}); err != nil {
 		return err
 	}
-	n, ok := net.Of(s)
-	if !ok {
-		return errors.New("not running on a simulated network")
-	}
-	r := s.Rand("partitions")
-	shapes := [][]net.Link{{{From: 0, To: 1}}, {{From: 1, To: 0}}, net.Split([]sim.NodeID{0}, []sim.NodeID{1})}
-	for range 5 {
-		links := rng.Pick(r, shapes)
-		lasts := r.Duration(0, 2*time.Second)
-		s.At(r.Duration(0, 5*time.Second), "partition", func() {
-			id, err := n.Inject(net.Cut("partition", links))
-			if err != nil {
-				panic(err)
-			}
-			s.At(s.Now()+lasts, "heal", func() { n.Clear(id) })
-		})
-	}
+	checks := invariant.New(s)
+	var counted invariant.Monotonic[sim.NodeID, uint64]
+	checks.Always("the server never forgets a ping", func() error {
+		if n, ok := s.Node(server).(*Server); ok {
+			return counted.Observe(server, n.Last())
+		}
+		return nil
+	})
+	checks.Settles("every ping is confirmed", healed, time.Minute, func() error {
+		c, okC := s.Node(client).(*Client)
+		n, okS := s.Node(server).(*Server)
+		if !okC || !okS || c.Acked() != pings || n.Last() != pings {
+			return invariant.ErrNotYet
+		}
+		return nil
+	})
 	return nil
 }
 
-func TestSurvivesPartitions(t *testing.T) {
+func swarmConfig(t *testing.T, seed uint64) sim.Config {
+	t.Helper()
 	network, err := net.New(net.Config{Default: net.Hostile()})
 	if err != nil {
 		t.Fatal(err)
 	}
+	clocks, err := clock.New(clock.Config{MaxDrift: 100 * clock.PPM})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sim.Config{Seed: seed, MaxTime: 10 * time.Minute, Network: network, Clock: clocks}
+}
+
+func TestSurvivesSwarm(t *testing.T) {
 	var total net.LinkStats
+	var crashes, pauses uint64
+	rare := map[string]uint64{}
 	for seed := range uint64(300) {
-		s, err := sim.New(sim.Config{Seed: seed, MaxTime: 10 * time.Minute, Network: network})
+		s, err := sim.New(swarmConfig(t, seed))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := partitioned(s); err != nil {
+		if err := swarm(s); err != nil {
 			t.Fatal(err)
 		}
 		res := s.Run()
 		if res.Failure != nil {
 			t.Fatalf("seed %d: %v\n%s", seed, res.Failure, res.Failure.Stack)
 		}
-		if res.Reason != sim.StopIdle || s.Node(1).(*Client).Acked() != pings || s.Node(0).(*Server).Last() != pings {
-			t.Fatalf("seed %d: not finished, stopped by %v at %v", seed, res.Reason, res.Time)
+		if res.Reason != sim.StopIdle {
+			t.Fatalf("seed %d: stopped by %v at %v", seed, res.Reason, res.Time)
 		}
 		n, _ := net.Of(s)
 		st := n.Stats()
@@ -166,13 +183,37 @@ func TestSurvivesPartitions(t *testing.T) {
 		total.Lost += st.Lost
 		total.Duplicated += st.Duplicated
 		total.Reordered += st.Reordered
+		crashes += res.Stats.Crashes
+		pauses += res.Stats.Pauses
+		for _, p := range s.BuggifyPoints() {
+			rare[p.Name] += p.Fired
+		}
 	}
 	// A test that never hits its faults proves nothing.
 	if total.Blocked == 0 || total.CutInFlight == 0 || total.Lost == 0 || total.Duplicated == 0 || total.Reordered == 0 {
-		t.Errorf("some fault never happened: %+v", total)
+		t.Errorf("some network fault never happened: %+v", total)
 	}
-	if _, err := sim.CheckDeterminism(sim.Config{Seed: 7, Network: network}, partitioned); err != nil {
-		t.Error(err)
+	if crashes < 100 || pauses < 100 || len(rare) != 2 {
+		t.Errorf("%d crashes, %d pauses, rare paths %v", crashes, pauses, rare)
+	}
+	for name, n := range rare {
+		if n < 20 {
+			t.Errorf("%s: taken %d times", name, n)
+		}
+	}
+}
+
+func TestSwarmIsDeterministic(t *testing.T) {
+	seen := map[trace.Hash]bool{}
+	for seed := range uint64(30) {
+		res, err := sim.CheckDeterminism(swarmConfig(t, seed), swarm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen[res.Hash] = true
+	}
+	if len(seen) != 30 {
+		t.Errorf("30 seeds gave %d executions", len(seen))
 	}
 }
 

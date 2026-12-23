@@ -2,11 +2,12 @@ package wal
 
 import (
 	"bytes"
-	"fmt"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/mananbatraa/deterministic-sim-tester/fault"
+	"github.com/mananbatraa/deterministic-sim-tester/invariant"
 	"github.com/mananbatraa/deterministic-sim-tester/sim"
 	"github.com/mananbatraa/deterministic-sim-tester/sim/disk"
 	"github.com/mananbatraa/deterministic-sim-tester/trace"
@@ -14,18 +15,23 @@ import (
 
 const (
 	ms     = time.Millisecond
-	runEnd = 2 * time.Second
+	healed = 2 * time.Second // the end of all faults
+	// The end of the workload. Syncs that began before healing keep their delay
+	// and queue behind each other, so recovery can take seconds.
+	runEnd = 12 * time.Second
 )
 
-// scenario appends values of random sizes while the disk misbehaves and the
-// node is crashed and killed. It ends with a healthy disk and one more power
-// failure, after which everything acknowledged must be there.
+// scenario appends values of random sizes while a random mix of faults hits the
+// disk and the node. When they are over the log must take values again. It ends
+// with one more power failure, after which everything acknowledged must be there.
 func scenario(bug Bug, out **Checker) func(s *sim.Sim) error {
+	// Kinds that damage data silently are left out: a single copy cannot
+	// survive them.
+	return scenarioWith(bug, out, fault.Profile{End: healed})
+}
+
+func scenarioWith(bug Bug, out **Checker, faults fault.Profile) func(s *sim.Sim) error {
 	return func(s *sim.Sim) error {
-		ds, ok := disk.Of(s)
-		if !ok {
-			return fmt.Errorf("wrong disks %T", s.Disks())
-		}
 		check := NewChecker(s, 0)
 		if out != nil {
 			*out = check
@@ -33,46 +39,31 @@ func scenario(bug Bug, out **Checker) func(s *sim.Sim) error {
 		id := s.AddNode("log", func(sim.NodeID) sim.Node { return New(bug, check) })
 
 		load := s.Rand("load")
-		for at := time.Duration(0); at < runEnd; at += load.Duration(0, 40*ms) {
+		for at := time.Duration(0); at < runEnd; {
 			value := make([]byte, load.Intn(1500))
 			for i := range value {
 				value[i] = byte(load.Uint64())
 			}
 			s.Invoke(at, id, "append", func(ctx sim.Context, n sim.Node) { n.(*Log).Append(ctx, value) })
+			gap := 40 * ms
+			if at > healed {
+				gap = time.Second
+			}
+			at += load.Duration(0, gap)
 		}
 
-		faults := s.Rand("faults")
-		for range faults.Intn(5) {
-			f := disk.Fault{Everywhere: true}
-			switch faults.Intn(4) {
-			case 0:
-				f.SyncError = 0.5
-			case 1:
-				f.Full = true
-			case 2:
-				f.ReadError, f.WriteError = 0.3, 0.3
-			case 3:
-				f.Delay = faults.Duration(1, 100*ms)
-			}
-			from, lasts := faults.Duration(0, runEnd), faults.Duration(0, 300*ms)
-			s.At(from, "inject", func() {
-				fault, err := ds.Inject(f)
-				if err != nil {
-					panic(err)
-				}
-				s.At(from+lasts, "clear", func() { ds.Clear(fault) })
-			})
+		if _, err := fault.Unleash(s, faults); err != nil {
+			return err
 		}
-		for range faults.Intn(6) {
-			at, down := faults.Duration(0, runEnd), faults.Duration(0, 50*ms)
-			stop := s.Crash
-			if faults.Chance(0.4) {
-				stop = s.Kill
+		before := 0
+		s.At(healed, "note progress", func() { before = check.Stats().Acked })
+		invariant.New(s).Eventually("the log works after healing", healed+1, runEnd-healed, func() error {
+			if check.Stats().Acked == before {
+				return invariant.ErrNotYet
 			}
-			s.At(at, "stop", func() { stop(id) })
-			s.At(at+down, "start", func() { s.Restart(id) })
-		}
-		s.At(2*runEnd, "final crash", func() { s.Crash(id); s.Restart(id) })
+			return nil
+		})
+		s.At(runEnd+healed, "final crash", func() { s.Crash(id); s.Restart(id) })
 		return nil
 	}
 }
@@ -144,6 +135,34 @@ func TestEveryPlantedBugIsFound(t *testing.T) {
 				t.Error("no seed finds the bug")
 			}
 		})
+	}
+}
+
+// Without a second copy, a disk that lies or decays must lose data. If it did
+// not, those faults would not do anything.
+func TestSilentDamageBreaksEvenTheCorrectLog(t *testing.T) {
+	for _, kind := range fault.DamagingKinds() {
+		found := 0
+		for seed := range uint64(50) {
+			s, err := sim.New(config(t, seed))
+			if err != nil {
+				t.Fatal(err)
+			}
+			profile := fault.Profile{End: healed, Kinds: []fault.Kind{fault.Crash, kind}, Steady: true, MaxDamaged: 1}
+			if err := scenarioWith(None, nil, profile)(s); err != nil {
+				t.Fatal(err)
+			}
+			if f := s.Run().Failure; f != nil {
+				if f.Kind != sim.FailAssertion {
+					t.Fatalf("%s, seed %d: %v", kind, seed, f)
+				}
+				found++
+			}
+		}
+		t.Logf("%s: %d of 50 seeds lose data", kind, found)
+		if found < 5 {
+			t.Errorf("%s: only %d of 50 seeds lose data", kind, found)
+		}
 	}
 }
 

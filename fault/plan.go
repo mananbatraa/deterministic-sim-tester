@@ -22,6 +22,8 @@ type Plan struct {
 	Faults []Fault
 	// Heal is when all trouble ends: every fault is over, every node is up and
 	// running, wall clocks are right and Buggify is off. Zero means never.
+	// Packets and disk syncs that are under way keep the delay they were given,
+	// so allow for the longest delays before you expect progress.
 	Heal time.Duration
 	// Buggify, if set, switches on the rare paths in the code under test, from
 	// the start until Heal.

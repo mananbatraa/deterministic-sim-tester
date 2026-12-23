@@ -73,6 +73,9 @@ func (s *Server) Receive(ctx sim.Context, from sim.NodeID, msg sim.Message) {
 		ctx.Failf("ping %d arrived but only %d were counted", ping.Seq, s.last)
 		return
 	}
+	if ctx.Buggify("pingpong: server forgets to answer") {
+		return // the client asks again
+	}
 	ctx.Send(from, Pong(ping))
 }
 
@@ -113,7 +116,11 @@ func (c *Client) next(ctx sim.Context) {
 		return
 	}
 	ctx.Send(c.server, Ping{Seq: c.acked + 1})
-	c.timer = ctx.SetTimer(c.retry, retryTag)
+	retry := c.retry
+	if ctx.Buggify("pingpong: client is impatient") {
+		retry /= 10 // the answer is probably still on its way
+	}
+	c.timer = ctx.SetTimer(retry, retryTag)
 }
 
 // Receive moves on to the next ping. Late confirmations are ignored.
