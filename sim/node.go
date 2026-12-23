@@ -81,6 +81,11 @@ type Context interface {
 	// Disk returns the node's file system, which behaves like a real one: see
 	// Config.Disk.
 	Disk() Disk
+	// Buggify reports whether to take a rare path now that is correct but
+	// unusual, for example to flush a batch early. name identifies the place in
+	// the code. It is always false unless the harness turned it on with
+	// [Sim.EnableBuggify], as a fault plan does.
+	Buggify(name string) bool
 	// Logf adds a line to the trace. The text is part of the trace hash, so
 	// it must not contain pointer addresses or other unstable values.
 	Logf(format string, args ...any)

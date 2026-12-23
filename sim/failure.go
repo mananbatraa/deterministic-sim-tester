@@ -32,6 +32,8 @@ type Failure struct {
 	At time.Duration
 	// Seq is the trace sequence number of the failure event.
 	Seq uint64
+	// Check is the name of the check that failed, for FailInvariant.
+	Check string
 	// Node is the node involved, or -1.
 	Node NodeID
 	// Msg explains the failure.

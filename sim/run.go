@@ -179,7 +179,7 @@ func (s *Sim) step() {
 		}
 		s.guard(noNode, func() {
 			if err := c.fn(); err != nil {
-				s.fail(&Failure{Kind: FailInvariant, Node: noNode, Err: err, Msg: c.name + ": " + err.Error()})
+				s.fail(&Failure{Kind: FailInvariant, Check: c.name, Node: noNode, Err: err, Msg: c.name + ": " + err.Error()})
 			}
 		})
 	}

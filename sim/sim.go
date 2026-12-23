@@ -181,6 +181,9 @@ type Sim struct {
 	lastFault FaultID
 	ended     StopReason // sticky end of the run, or StopNone
 
+	buggify *Buggify       // nil while off
+	points  []buggifyPoint // sorted by name
+
 	hasher   *trace.Hasher
 	traceSeq uint64
 	stats    Stats
