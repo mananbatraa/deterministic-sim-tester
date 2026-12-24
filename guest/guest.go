@@ -44,6 +44,14 @@ func Failf(format string, args ...any) {
 	_, _ = Call("dst.fail", fmt.Appendf(nil, format, args...))
 }
 
+// Buggify reports whether to take a rare path now that is correct but unusual. name
+// identifies the place in the code. It is false unless a fault plan turns it on; see
+// Context.Buggify of package sim.
+func Buggify(name string) bool {
+	answer, _ := Call("dst.buggify", []byte(name)) // always exists
+	return len(answer) > 0
+}
+
 // Channels of the inbox, as in package wasm.
 const (
 	channelHarness = iota

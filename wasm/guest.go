@@ -145,7 +145,7 @@ func New(cfg Config) (sim.Factory, error) {
 
 // checkCalls makes sure that no two host calls have the same name.
 func checkCalls(cfg *Config) error {
-	names := []string{callFail}
+	names := []string{callFail, callBuggify}
 	names = slices.AppendSeq(names, maps.Keys(cfg.Calls)) //dst:allow sorted below
 	for _, extension := range cfg.Extensions {
 		names = slices.AppendSeq(names, maps.Keys(extension().Calls())) //dst:allow sorted below

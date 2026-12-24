@@ -270,6 +270,14 @@ var programs = map[string]func(){
 		_, _ = guest.Call(os.Args[2], nil)
 		time.Sleep(time.Second)
 	},
+	"buggify": func() {
+		for range 1000 {
+			if guest.Buggify("rare") {
+				fmt.Print("x")
+			}
+		}
+		fmt.Println(".")
+	},
 	"assert": func() {
 		time.Sleep(time.Second)
 		guest.Failf("%d is not %d", 1, 2)

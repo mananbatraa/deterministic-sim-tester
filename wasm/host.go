@@ -449,8 +449,14 @@ func bridgeTake(g *Guest, m mem, args []uint64) {
 }
 
 func (g *Guest) handle(name string, req []byte) ([]byte, error) {
-	if name == callFail {
+	switch name {
+	case callFail:
 		g.ctx.Failf("%s", req)
+		return nil, nil
+	case callBuggify:
+		if g.ctx.Buggify(string(req)) {
+			return []byte{1}, nil
+		}
 		return nil, nil
 	}
 	fn, known := g.cfg.Calls[name]
@@ -463,8 +469,11 @@ func (g *Guest) handle(name string, req []byte) ([]byte, error) {
 	return fn(g.ctx, g, req)
 }
 
-// callFail is the built-in host call that reports a broken assertion.
-const callFail = "dst.fail"
+// Host calls that always exist.
+const (
+	callFail    = "dst.fail"    // reports a broken assertion
+	callBuggify = "dst.buggify" // asks whether to take a rare path; the answer is empty for no
+)
 
 // mem gives access to the memory of the program. Everything outside of it is
 // refused.

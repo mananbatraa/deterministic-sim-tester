@@ -437,6 +437,30 @@ func TestHostCalls(t *testing.T) {
 }
 
 // A frame that is posted during a host call is there when the program looks next.
+func TestBuggify(t *testing.T) {
+	hits := func(b *sim.Buggify) int {
+		w := start(t, sim.Config{Seed: 1}, wasm.Config{}, "buggify")
+		if b != nil {
+			if err := w.EnableBuggify(*b); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if res := w.Run(); res.Failure != nil {
+			t.Fatal(res.Failure)
+		}
+		return strings.Count(strings.Join(w.output(), ""), "x")
+	}
+	if n := hits(nil); n != 0 {
+		t.Errorf("%d rare paths although nobody turned them on", n)
+	}
+	if n := hits(&sim.Buggify{Fire: 1, Only: []string{"other"}}); n != 0 {
+		t.Errorf("%d rare paths at a place that is not active", n)
+	}
+	if n := hits(&sim.Buggify{Fire: 0.25, Only: []string{"rare"}}); n < 200 || n > 300 {
+		t.Errorf("%d rare paths of 1000, want about 250", n)
+	}
+}
+
 func TestPostDuringAHostCall(t *testing.T) {
 	w := start(t, sim.Config{}, wasm.Config{Calls: map[string]wasm.Call{
 		"upper": func(ctx sim.Context, g *wasm.Guest, _ []byte) ([]byte, error) {

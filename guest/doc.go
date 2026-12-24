@@ -6,6 +6,7 @@
 //     net.Conn. The functions of package net itself do not leave the program;
 //   - to be a client whose operations are checked: [Begin] and [Pause];
 //   - to report a broken assertion: [Failf];
+//   - to offer rare paths to the fault plan: [Buggify];
 //   - anything else that the harness offers: [Call] and [Recv].
 //
 // The functions exist only for GOOS=wasip1.
