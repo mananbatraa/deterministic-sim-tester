@@ -200,6 +200,36 @@ var programs = map[string]func(){
 		_, err = os.ReadFile("/data/x")
 		check("read", err)
 	},
+	"list-while-removing": func() { // more names than one call returns
+		const n = 1000
+		name := func(i int) string { return fmt.Sprintf("/data/a-name-that-is-not-short-%04d", i) }
+		for i := range n {
+			check("write", os.WriteFile(name(i), nil, 0o600))
+		}
+		d, err := os.Open("/data")
+		check("open", err)
+		first, err := d.ReadDir(1)
+		check("list", err)
+		for i := range 500 {
+			check("remove", os.Remove(name(i)))
+		}
+		names := map[string]bool{first[0].Name(): true}
+		for {
+			rest, err := d.Readdirnames(100)
+			for _, name := range rest {
+				names[name] = true
+			}
+			if err != nil {
+				break
+			}
+		}
+		for i := 500; i < n; i++ {
+			if !names[name(i)[len("/data/"):]] {
+				fmt.Println("missed", name(i))
+			}
+		}
+		fmt.Println("done")
+	},
 	"sync":        syncs,
 	"durable":     durable,
 	"paths":       paths,

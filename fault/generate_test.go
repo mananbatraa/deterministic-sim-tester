@@ -308,7 +308,7 @@ func TestAftershocks(t *testing.T) {
 				}
 			}
 			for _, f := range extra {
-				if (second == Crash) != (len(f.Crash) > 0) || f.At >= p.End {
+				if (second == Crash) != (len(f.Crash) > 0) || f.At >= p.End || f.At+f.For >= p.End {
 					t.Fatalf("seed %d: aftershock %v", seed, f)
 				}
 				if !slices.ContainsFunc(plain.Faults, func(g Fault) bool {

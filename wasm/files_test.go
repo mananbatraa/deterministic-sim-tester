@@ -88,6 +88,13 @@ func TestPathsAndDirectories(t *testing.T) {
 	)
 }
 
+// Files that stay are listed even if others are removed in the meantime.
+func TestListingADirectoryThatChanges(t *testing.T) {
+	w := start(t, withDisk(t, disk.Config{}), dataDir, "list-while-removing")
+	mustEnd(t, w, 0)
+	wantLines(t, w.output(), "done")
+}
+
 func TestChangesOutsideOfTheDirectoryEndTheRun(t *testing.T) {
 	for _, tt := range []struct{ op, want string }{
 		{"create", "create /x, but only files directly in /data are simulated"},

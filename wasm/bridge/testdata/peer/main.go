@@ -53,6 +53,7 @@ var programs = map[string]func(){
 	"client":  client,
 	"nothing": func() { time.Sleep(time.Hour) },
 	"no-net":  func() { must(guest.Listen("tcp", ":7")) },
+	"leaks":   leaks,
 	"tidy": func() { // leaves with data that is still under way
 		c := must(guest.Dial("tcp", "server:7"))
 		must(c.Write(bytes.Repeat([]byte("x"), 50_000)))
@@ -103,6 +104,40 @@ func stream() {
 		_ = c.Close()
 	}
 	fmt.Println("done")
+}
+
+// leaks talks to itself and gives up on connections at awkward moments. The other end must
+// hear of it every time.
+func leaks() {
+	ends := func(what string, c net.Conn) {
+		_ = c.SetReadDeadline(time.Now().Add(time.Second))
+		_, err := c.Read(make([]byte, 1))
+		fmt.Println(what, errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET))
+	}
+	l := must(guest.Listen("tcp", ":7"))
+	c := must(guest.Dial("tcp", "localhost:7"))
+	time.Sleep(10 * time.Millisecond)
+	must(0, l.Close())
+	ends("nobody accepted it", c)
+
+	// The connection is made while the sync holds up the program, so the listener hears of
+	// it only after it was closed.
+	f := must(os.Create("/data/file"))
+	l = must(guest.Listen("tcp", ":7"))
+	dialed := make(chan net.Conn)
+	go func() { dialed <- must(guest.Dial("tcp", "localhost:7")) }()
+	time.Sleep(10 * time.Microsecond)
+	must(0, f.Sync())
+	must(0, l.Close())
+	ends("the listener was gone", <-dialed)
+
+	// The dialer leaves in the middle of the handshake.
+	l = must(guest.Listen("tcp", ":7"))
+	_, err := guest.DialTimeout("tcp", "localhost:7", 30*time.Microsecond)
+	fmt.Println("gave up", errors.Is(err, os.ErrDeadlineExceeded))
+	time.AfterFunc(time.Second, func() { _ = l.Close() })
+	_, err = l.Accept()
+	fmt.Println("nobody came", errors.Is(err, net.ErrClosed))
 }
 
 func errorsOf() {

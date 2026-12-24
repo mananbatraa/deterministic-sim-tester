@@ -79,7 +79,7 @@ var known = map[string]limits{
 	"election/stale-vote":      {27, [3]int{0, 1, 0}, [3]int{0, 1, 0}},
 	"election/forget-own-vote": {8, [3]int{0, 1, 0}, [3]int{0, 1, 0}},
 	// The program is built with the Go that runs the test, as that of pool is.
-	"httpkv/one-read":    {0, [3]int{0, 0, 2}, [3]int{0, 0, 2}},
+	"httpkv/one-read":    {0, [3]int{1, 0, 8}, [3]int{0, 0, 4}},
 	"lease/no-fencing":   {2, [3]int{0, 1, 6}, [3]int{0, 1, 3}},
 	"lease/fence-writes": {438, [3]int{1, 0, 5}, [3]int{1, 0, 5}},
 	"lease/forget-fence": {202, [3]int{1, 1, 11}, [3]int{1, 1, 11}},

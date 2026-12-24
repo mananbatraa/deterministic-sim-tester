@@ -17,6 +17,7 @@ import (
 	"github.com/mananbatraa/deterministic-sim-tester/history"
 	"github.com/mananbatraa/deterministic-sim-tester/invariant"
 	"github.com/mananbatraa/deterministic-sim-tester/sim"
+	"github.com/mananbatraa/deterministic-sim-tester/sim/disk"
 	"github.com/mananbatraa/deterministic-sim-tester/sim/net"
 	"github.com/mananbatraa/deterministic-sim-tester/sim/tcp"
 	"github.com/mananbatraa/deterministic-sim-tester/trace"
@@ -265,6 +266,39 @@ func TestExitClosesConnections(t *testing.T) {
 		t.Errorf("ended with %v", res.Reason)
 	}
 	if out := w.output(server); !slices.Equal(out, []string{"50000 <nil>"}) {
+		t.Errorf("%q", out)
+	}
+}
+
+func TestNoConnectionIsLeftBehind(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a program for wasm")
+	}
+	m, err := peer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	disks, err := disk.New(disk.Config{SyncLatency: disk.Latency{Base: 10 * time.Millisecond}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &world{t: t}
+	if w.Sim, err = sim.New(sim.Config{Seed: 1, Disk: disks, MaxTime: time.Minute, Trace: &w.rec}); err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	connections, err := bridge.Connections(w.Sim, tcp.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := wasm.New(wasm.Config{Module: m, Args: []string{"peer", "leaks"}, Dir: "/data", Extensions: []func() wasm.Extension{connections}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := w.AddNode("alone", f)
+	w.run()
+	want := []string{"nobody accepted it true", "the listener was gone true", "gave up true", "nobody came true"}
+	if out := w.output(id); !slices.Equal(out, want) {
 		t.Errorf("%q", out)
 	}
 }
