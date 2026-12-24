@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,8 @@ type specFlags struct {
 	plan     string
 	kinds    string
 	noFaults bool
+	load     target.Load
+	skip     string
 }
 
 func (f *specFlags) register(fs *flag.FlagSet, seedHelp string) {
@@ -30,6 +33,9 @@ func (f *specFlags) register(fs *flag.FlagSet, seedHelp string) {
 	fs.StringVar(&f.plan, "plan", "", "take the faults from this JSON `file` instead of drawing them from the seed")
 	fs.StringVar(&f.kinds, "kinds", "", "draw faults of all these `kinds`, separated by commas, and of no others")
 	fs.BoolVar(&f.noFaults, "no-faults", false, "run without faults (the network of the target can still be a bad one)")
+	fs.IntVar(&f.load.Ops, "ops", 0, "end the workload after so many operations (0: the target decides)")
+	fs.DurationVar(&f.load.From, "from", 0, "begin the workload at this `time`")
+	fs.StringVar(&f.skip, "skip", "", "leave out operations with these `numbers`, from 1, separated by commas")
 }
 
 func (f *specFlags) spec() (target.Spec, error) {
@@ -59,6 +65,16 @@ func (f *specFlags) spec() (target.Spec, error) {
 	if set > 1 {
 		return spec, errors.New("-plan, -kinds and -no-faults exclude each other")
 	}
+	spec.Load = f.load
+	if f.skip != "" {
+		for _, text := range strings.Split(f.skip, ",") {
+			n, err := strconv.Atoi(strings.TrimSpace(text))
+			if err != nil {
+				return spec, fmt.Errorf("-skip: %q is not a number", text)
+			}
+			spec.Load.Skip = append(spec.Load.Skip, n)
+		}
+	}
 	return spec, nil
 }
 
@@ -71,6 +87,10 @@ type limitFlags struct {
 
 func (f *limitFlags) register(fs *flag.FlagSet) {
 	fs.BoolVar(&f.twice, "check-determinism", false, "run everything twice and fail if there is any difference")
+	f.registerBudgets(fs)
+}
+
+func (f *limitFlags) registerBudgets(fs *flag.FlagSet) {
 	fs.Uint64Var(&f.maxEvents, "max-events", 0, "cut a run off after so many events (0: the target decides)")
 	fs.IntVar(&f.maxSteps, "max-steps", 0, "budget of the linearizability check per key (0: the default)")
 }
@@ -166,7 +186,11 @@ func describe(name string, s *target.Spec) string {
 	if s.Bug != "" {
 		name += " with bug " + s.Bug
 	}
-	return fmt.Sprintf("%s, seed %d", name, s.Seed)
+	name = fmt.Sprintf("%s, seed %d", name, s.Seed)
+	if !s.Load.IsZero() {
+		name += ", " + s.Load.String()
+	}
+	return name
 }
 
 func indent(s string) string {

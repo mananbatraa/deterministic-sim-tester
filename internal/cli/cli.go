@@ -21,16 +21,19 @@ import (
 
 // Exit codes.
 const (
-	// ExitPass: every run passed, or a replay did what was expected of it.
+	// ExitPass: every run passed, a replay did what was expected of it, or a
+	// shrink was completed.
 	ExitPass = 0
-	// ExitFail: a run failed, or a replay did something else.
+	// ExitFail: a run failed, a replay did something else, or there was no failure
+	// to shrink.
 	ExitFail = 1
 	// ExitUsage: the arguments or files are wrong, or something else kept dst
 	// from doing its work.
 	ExitUsage = 2
 	// ExitUnknown: no run failed, but the outcome of some is not known.
 	ExitUnknown = 3
-	// ExitInterrupted: a sweep was interrupted, and found nothing until then.
+	// ExitInterrupted: a sweep was interrupted, and found nothing until then, or a
+	// shrink was interrupted. What it had by then is saved.
 	ExitInterrupted = 130
 )
 
@@ -42,11 +45,12 @@ Usage:
   dst run    TARGET [flags]     run one seed
   dst sweep  TARGET [flags]     run many seeds on all cores
   dst replay FILE   [flags]     repeat a run from a file written by run -save or sweep -out
+  dst shrink FILE   [flags]     find the smallest run that fails like the one in the file
 
 "dst COMMAND -h" shows the flags of a command.
 
-Exit codes: 0 all passed (replay: as expected), 1 something failed (replay: not as
-expected), 2 wrong usage or another error, 3 nothing failed but some outcome is
+Exit codes: 0 all passed (replay: as expected; shrink: done), 1 something failed
+(replay: not as expected; shrink: the run does not fail), 2 wrong usage or another error, 3 nothing failed but some outcome is
 unknown, 130 interrupted.
 `
 
@@ -91,6 +95,8 @@ func (a *app) run(ctx context.Context, args []string) (int, error) {
 		return a.sweep(ctx, rest)
 	case "replay":
 		return a.replay(rest)
+	case "shrink":
+		return a.shrink(ctx, rest)
 	default:
 		return 0, fmt.Errorf("unknown command %q; try \"dst help\"", cmd)
 	}

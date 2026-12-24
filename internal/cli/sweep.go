@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/mananbatraa/deterministic-sim-tester/shrink"
 	"github.com/mananbatraa/deterministic-sim-tester/sweep"
 	"github.com/mananbatraa/deterministic-sim-tester/target"
 )
@@ -23,6 +24,7 @@ func (a *app) sweep(ctx context.Context, args []string) (int, error) {
 	stopAfter := fs.Int("stop-after", 0, "stop after so many failures (0: never)")
 	show := fs.Int("show", 10, "print so many failures and unknown outcomes")
 	dir := fs.String("out", "", "write the first failure of each oracle to a file in this `directory`, for replay")
+	small := fs.Bool("shrink", false, "with -out: also shrink these failures and write the small ones")
 	name, err := parse(fs, args, "target")
 	if err != nil {
 		return 0, err
@@ -38,6 +40,12 @@ func (a *app) sweep(ctx context.Context, args []string) (int, error) {
 	o, err := limits.options()
 	if err != nil {
 		return 0, err
+	}
+	if *small && *dir == "" {
+		return 0, errors.New("-shrink needs -out")
+	}
+	if *small && o.CheckDeterminism {
+		return 0, errors.New("-shrink and -check-determinism exclude each other")
 	}
 	if *dir != "" {
 		if err := os.MkdirAll(*dir, 0o755); err != nil {
@@ -73,6 +81,15 @@ func (a *app) sweep(ctx context.Context, args []string) (int, error) {
 				return err
 			}
 			a.printf("  wrote %s\n", path)
+			if *small {
+				res, err := shrink.Run(ctx, t, repro, shrink.Options{Workers: *workers, Seeds: defaultSeeds, Run: o})
+				if err != nil {
+					return err
+				}
+				if err := a.saveShrunk(&res, smallName(path)); err != nil {
+					return err
+				}
+			}
 		}
 		return a.out.Flush() // show it while the sweep goes on
 	})

@@ -58,6 +58,21 @@ func TestExitCodes(t *testing.T) {
 		{"sweep -h", ExitPass, "-workers"},
 		{"replay -h", ExitPass, "-save"},
 		{"list -h", ExitPass, "-q"},
+		{"shrink -h", ExitPass, "-max-runs"},
+		{"shrink", ExitUsage, "wants one file, got 0"},
+		{"shrink " + missing, ExitUsage, "no such file"},
+		{"shrink " + badPlan, ExitUsage, "version 0"},
+		{"shrink x -max-runs 0", ExitUsage, "must be positive"},
+		{"shrink x -seeds -1", ExitUsage, "cannot be negative"},
+		{"shrink x -workers -1", ExitUsage, "cannot be negative"},
+		{"shrink x -max-steps -1", ExitUsage, "cannot be negative"},
+		{"sweep abd -shrink", ExitUsage, "needs -out"},
+		{"sweep abd -shrink -check-determinism -out " + t.TempDir(), ExitUsage, "exclude each other"},
+		{"run abd -ops 5 -from 2s -skip 1,3", ExitPass, "abd, seed 0, 5 operations from 2s on without 1, 3"},
+		{"run abd -skip one", ExitUsage, `"one" is not a number`},
+		{"run abd -skip 3,2", ExitUsage, "ascending"},
+		{"run abd -ops -1", ExitUsage, "Ops"},
+		{"run election -ops 1", ExitUsage, "cannot be limited"},
 		{"list abd", ExitUsage, "no argument"},
 		{"list -x", ExitUsage, "not defined: -x"},
 		{"list -q", ExitPass, "pingpong\n"},
@@ -201,6 +216,65 @@ func TestSweepSaveReplay(t *testing.T) {
 	want(t, []string{"replay", change(`  "bug": "no-write-back",`, ``)}, ExitFail, "PASS", "NOT as expected")
 	want(t, []string{"replay", change(`"target": "abd"`, `"target": "atlantis"`)}, ExitUsage, "unknown target")
 	want(t, []string{"replay", change(`"target": "abd"`, `"target": "wal"`)}, ExitUsage, "no bug")
+}
+
+// A failure can be shrunk while it is found or later, with the same result.
+func TestShrink(t *testing.T) {
+	dir := t.TempDir()
+	path := func(name string) string { return filepath.Join(dir, name) }
+	sweep := []string{"sweep", "register", "-bug", "write-behind", "-seeds", "30", "-out", dir, "-shrink"}
+	want(t, sweep, ExitFail, "before: ", "after:  1 fault in 1 place", "nothing can be left out any more")
+	files, err := filepath.Glob(path("*.min.json"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("files %v, %v", files, err)
+	}
+	small := files[0]
+	big := strings.Replace(small, ".min.json", ".json", 1)
+	first, err := os.ReadFile(small)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := want(t, []string{"shrink", big, "-v", "-workers", "2"}, ExitPass, " runs: ", "FAIL linearizability", "No order explains", "wrote "+small)
+	if strings.Contains(out, " runs: ") {
+		t.Errorf("steps on standard output:\n%s", out)
+	}
+	if again, err := os.ReadFile(small); err != nil || !bytes.Equal(again, first) {
+		t.Errorf("another result than that of the sweep, %v:\n%s\n%s", err, again, first)
+	}
+	want(t, []string{"replay", small}, ExitPass, "the same execution", "operation")
+	want(t, []string{"shrink", small, "-out", path("smaller.json")}, ExitPass, "wrote "+path("smaller.json"))
+	if again, err := os.ReadFile(path("smaller.json")); err != nil || !bytes.Equal(again, first) {
+		t.Errorf("what is minimal became smaller, %v:\n%s\n%s", err, again, first)
+	}
+	want(t, []string{"shrink", big, "-max-runs", "3", "-out", path("half.json")}, ExitPass, "3 runs, the search was not completed")
+	want(t, []string{"replay", path("half.json")}, ExitPass, "the same execution")
+
+	text := strings.Replace(string(first), `"bug": "write-behind",`, ``, 1)
+	if err := os.WriteFile(path("fixed.json"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want(t, []string{"shrink", path("fixed.json"), "-out", path("none.json")}, ExitFail, "does not fail as the repro says")
+	if _, err := os.Stat(path("none.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a file for no result: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var stdout, stderr bytes.Buffer
+	args := []string{"shrink", big, "-out", path("interrupted.json")}
+	if code := Run(ctx, targets.All(), args, &stdout, &stderr); code != ExitInterrupted || !strings.Contains(stderr.String(), "interrupted") {
+		t.Errorf("exit code %d: %s", code, &stderr)
+	}
+	want(t, []string{"replay", path("interrupted.json")}, ExitPass, "the same execution")
+}
+
+func TestSmallName(t *testing.T) {
+	for from, to := range map[string]string{"a.json": "a.min.json", "dir.x/a": "dir.x/a.min", "x/y.min.json": "x/y.min.min.json"} {
+		if got := smallName(from); got != to {
+			t.Errorf("%s becomes %s, want %s", from, got, to)
+		}
+	}
 }
 
 // A plan can be written by hand.
