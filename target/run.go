@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/mananbatraa/deterministic-sim-tester/fault"
@@ -106,6 +107,9 @@ type Report struct {
 	History history.History
 	// Counters say how much happened.
 	Counters []Counter
+	// Ops counts the operations that came up, including those that Spec.Load
+	// left out. It is zero if the target does not say that it has Limits.
+	Ops int
 }
 
 // Counter returns the value of a counter, or 0 if there is none of that name.
@@ -125,6 +129,7 @@ type Run struct {
 	o      Options
 	sim    *sim.Sim
 	inst   Instance
+	gate   *Gate
 }
 
 // New sets up a run. It ignores Options.CheckDeterminism.
@@ -133,6 +138,13 @@ func New(t *Target, spec Spec, o Options) (*Run, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := spec.Load.Validate(); err != nil {
+		return nil, err
+	}
+	if !t.Limits && !spec.Load.IsZero() {
+		return nil, fmt.Errorf("target: the workload of %s cannot be limited", t.Name)
+	}
+	spec.Load.Skip = slices.Clone(spec.Load.Skip)
 	cfg, err := t.Config()
 	if err != nil {
 		return nil, fmt.Errorf("target: configure %s: %w", t.Name, err)
@@ -145,7 +157,8 @@ func New(t *Target, spec Spec, o Options) (*Run, error) {
 	if err != nil {
 		return nil, fmt.Errorf("target: %s: %w", t.Name, err)
 	}
-	inst, err := setup(s)
+	gate := &Gate{s: s, load: spec.Load}
+	inst, err := setup(s, gate)
 	if err != nil {
 		return nil, fmt.Errorf("target: set up %s: %w", t.Name, err)
 	}
@@ -170,7 +183,7 @@ func New(t *Target, spec Spec, o Options) (*Run, error) {
 		}
 		spec.Plan = &plan
 	}
-	return &Run{target: t, spec: spec, o: o, sim: s, inst: inst}, nil
+	return &Run{target: t, spec: spec, o: o, sim: s, inst: inst, gate: gate}, nil
 }
 
 // Sim returns the simulation, to look at it or to add to it.
@@ -180,7 +193,7 @@ func (r *Run) Sim() *sim.Sim { return r.sim }
 // run could not be judged because the target itself is wrong.
 func (r *Run) Finish() (Report, error) {
 	res := r.sim.Run()
-	rep := Report{Target: r.target.Name, Spec: r.spec, Result: res}
+	rep := Report{Target: r.target.Name, Spec: r.spec, Result: res, Ops: r.gate.begun}
 	for _, id := range r.sim.Nodes() {
 		rep.Nodes = append(rep.Nodes, r.sim.Name(id))
 	}

@@ -20,6 +20,7 @@ import (
 
 	"github.com/mananbatraa/deterministic-sim-tester/history"
 	"github.com/mananbatraa/deterministic-sim-tester/sim"
+	"github.com/mananbatraa/deterministic-sim-tester/target"
 )
 
 // Bug is a planted mistake.
@@ -283,6 +284,8 @@ type Workload struct {
 	Retry time.Duration
 	// Until is when to stop, on the client's clock.
 	Until time.Duration
+	// Gate, if set, decides which operations are carried out.
+	Gate *target.Gate
 }
 
 const (
@@ -360,7 +363,7 @@ func (c *Client) rest(ctx sim.Context) {
 	ctx.CancelTimer(c.work)
 	c.state = resting
 	if ctx.Now() < c.load.Until {
-		ctx.SetTimer(ctx.Rand().Duration(0, c.load.Pause), pauseTag)
+		ctx.SetTimer(c.load.Gate.Wait()+ctx.Rand().Duration(0, c.load.Pause), pauseTag)
 	}
 }
 
@@ -368,8 +371,13 @@ func (c *Client) rest(ctx sim.Context) {
 func (c *Client) Timer(ctx sim.Context, _ sim.TimerID, tag string) {
 	switch tag {
 	case pauseTag:
-		c.state = acquiring
-		c.send(ctx)
+		switch c.load.Gate.Next() {
+		case target.Skip:
+			c.rest(ctx)
+		case target.Go:
+			c.state = acquiring
+			c.send(ctx)
+		}
 	case retryTag:
 		c.send(ctx)
 	case workTag:

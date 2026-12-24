@@ -19,6 +19,7 @@ import (
 	"github.com/mananbatraa/deterministic-sim-tester/history"
 	"github.com/mananbatraa/deterministic-sim-tester/sim"
 	"github.com/mananbatraa/deterministic-sim-tester/sim/rng"
+	"github.com/mananbatraa/deterministic-sim-tester/target"
 )
 
 // Bug is a planted mistake.
@@ -208,6 +209,8 @@ type Workload struct {
 	Retry, Timeout time.Duration
 	// Until is when to stop, on the client's clock.
 	Until time.Duration
+	// Gate, if set, decides which operations are carried out.
+	Gate *target.Gate
 }
 
 const (
@@ -258,7 +261,7 @@ func (c *Client) Start(ctx sim.Context) {
 func (c *Client) think(ctx sim.Context) {
 	c.ask = nil
 	if ctx.Now() < c.load.Until {
-		ctx.SetTimer(ctx.Rand().Duration(0, c.load.Think), thinkTag)
+		ctx.SetTimer(c.load.Gate.Wait()+ctx.Rand().Duration(0, c.load.Think), thinkTag)
 	}
 }
 
@@ -284,6 +287,13 @@ func (c *Client) begin(ctx sim.Context) {
 	if ctx.Rand().Chance(0.4) {
 		c.call.Do = history.Write
 		c.call.Value = strconv.Itoa(int(ctx.ID())) + "." + strconv.FormatUint(c.ops, 10)
+	}
+	switch c.load.Gate.Next() {
+	case target.Stop:
+		return
+	case target.Skip:
+		c.think(ctx)
+		return
 	}
 	c.op = c.rec.Invoke(int(ctx.ID()), c.call)
 	c.timeout = ctx.SetTimer(c.load.Timeout, timeoutTag)

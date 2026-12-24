@@ -45,7 +45,7 @@ const (
 // demo returns a target with two beepers. Every bug does one more thing to it.
 func demo(bugs map[string]func(s *sim.Sim, in *Instance, b *beeper)) *Target {
 	setup := func(more func(*sim.Sim, *Instance, *beeper)) Setup {
-		return func(s *sim.Sim) (Instance, error) {
+		return func(s *sim.Sim, _ *Gate) (Instance, error) {
 			b := &beeper{quiet: new(bool)}
 			in := Instance{Faults: fault.Profile{End: healed}, Checks: invariant.New(s)}
 			for _, name := range []string{"left", "right"} {
@@ -266,7 +266,7 @@ func TestSpecErrors(t *testing.T) {
 	badLimit := demo(nil)
 	badLimit.Config = func() (sim.Config, error) { return sim.Config{MaxTime: -1}, nil }
 	badSetup := demo(nil)
-	badSetup.Setup = func(*sim.Sim) (Instance, error) { return Instance{}, errors.New("no setup") }
+	badSetup.Setup = func(*sim.Sim, *Gate) (Instance, error) { return Instance{}, errors.New("no setup") }
 	badHistory := withBug(func(s *sim.Sim, in *Instance, b *beeper) {
 		record("1")(s, in, b)
 		in.Model = lincheck.Queue()
@@ -459,6 +459,9 @@ func TestReadReproErrors(t *testing.T) {
 		{"failure without oracle", `"oracle":"x",`, ``, "with oracle"},
 		{"pass with oracle", `"fail"`, `"pass"`, "with oracle"},
 		{"seed", `"7"`, `"-7"`, "cannot unmarshal"},
+		{"load", `"expect"`, `"load":{"ops":2,"skip":[3]},"expect"`, "operation 3"},
+		{"load time", `"expect"`, `"load":{"from":"soon"},"expect"`, "invalid duration"},
+		{"load field", `"expect"`, `"load":{"opps":2},"expect"`, "unknown field"},
 	} {
 		text := strings.Replace(good, tt.from, tt.to, 1)
 		if text == good {

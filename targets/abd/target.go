@@ -30,6 +30,7 @@ func Target() target.Target {
 		About:  "a register on three replicas without a leader (Attiya, Bar-Noy, Dolev)",
 		Config: config,
 		Setup:  setup(None),
+		Limits: true,
 	}
 	for _, b := range Bugs() {
 		t.Bugs = append(t.Bugs, target.Bug{Name: b.String(), About: b.About(), Setup: setup(b)})
@@ -51,7 +52,7 @@ func config() (sim.Config, error) {
 }
 
 func setup(bug Bug) target.Setup {
-	return func(s *sim.Sim) (target.Instance, error) {
+	return func(s *sim.Sim, gate *target.Gate) (target.Instance, error) {
 		rec := history.NewRecorder(s.Now)
 		checks := invariant.New(s)
 		var servers, clients []sim.NodeID
@@ -60,11 +61,14 @@ func setup(bug Bug) target.Setup {
 		}
 		load := Workload{
 			Keys: []string{"x"}, Think: 100 * time.Millisecond,
-			Retry: 150 * time.Millisecond, Timeout: 500 * time.Millisecond, Until: end,
+			Retry: 150 * time.Millisecond, Timeout: 500 * time.Millisecond, Until: end, Gate: gate,
 		}
 		for _, name := range []string{"ann", "bob", "cy"} {
 			id := s.AddNode(name, func(sim.NodeID) sim.Node { return NewClient(bug, servers, load, rec) })
 			clients = append(clients, id)
+			if gate.Limited() {
+				continue // it may have nothing to do after healing
+			}
 			checks.Progress(name+" gets answers after healing", healed, end-healed, func() int {
 				if c, ok := s.Node(id).(*Client); ok {
 					return c.Answered()

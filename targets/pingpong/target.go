@@ -40,7 +40,7 @@ func config() (sim.Config, error) {
 	return sim.Config{MaxTime: 10 * time.Minute, Network: network, Clock: clocks}, nil
 }
 
-func setup(s *sim.Sim) (target.Instance, error) {
+func setup(s *sim.Sim, _ *target.Gate) (target.Instance, error) {
 	server := s.AddNode("server", func(sim.NodeID) sim.Node { return NewServer() })
 	client := s.AddNode("client", func(sim.NodeID) sim.Node { return NewClient(server, pings, 100*time.Millisecond) })
 	checks := invariant.New(s)

@@ -25,6 +25,7 @@ func Target() target.Target {
 		About:  "one server with named registers, judged by its clients",
 		Config: config,
 		Setup:  setup(None),
+		Limits: true,
 	}
 	for _, b := range Bugs() {
 		t.Bugs = append(t.Bugs, target.Bug{Name: b.String(), About: b.About(), Setup: setup(b)})
@@ -45,18 +46,21 @@ func config() (sim.Config, error) {
 }
 
 func setup(bug Bug) target.Setup {
-	return func(s *sim.Sim) (target.Instance, error) {
+	return func(s *sim.Sim, gate *target.Gate) (target.Instance, error) {
 		rec := history.NewRecorder(s.Now)
 		checks := invariant.New(s)
 		server := s.AddNode("server", func(sim.NodeID) sim.Node { return NewServer(bug) })
 		load := Workload{
 			Keys: []string{"x", "y"}, Think: 100 * time.Millisecond,
-			Retry: 150 * time.Millisecond, Timeout: time.Second, Until: end,
+			Retry: 150 * time.Millisecond, Timeout: time.Second, Until: end, Gate: gate,
 		}
 		var clients []sim.NodeID
 		for _, name := range []string{"ann", "bob", "cy"} {
 			id := s.AddNode(name, func(sim.NodeID) sim.Node { return NewClient(bug, server, load, rec) })
 			clients = append(clients, id)
+			if gate.Limited() {
+				continue // it may have nothing to do after healing
+			}
 			checks.Progress(name+" gets answers after healing", healed, end-healed, func() int {
 				if c, ok := s.Node(id).(*Client); ok {
 					return c.Answered()

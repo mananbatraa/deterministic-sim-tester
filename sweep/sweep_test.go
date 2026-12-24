@@ -23,7 +23,7 @@ func simple() *target.Target {
 	return &target.Target{
 		Name: "simple", About: "for tests",
 		Config: func() (sim.Config, error) { return sim.Config{MaxTime: time.Second}, nil },
-		Setup: func(s *sim.Sim) (target.Instance, error) {
+		Setup: func(s *sim.Sim, _ *target.Gate) (target.Instance, error) {
 			s.AddNode("n", func(sim.NodeID) sim.Node { return idle{} })
 			seed := s.Seed()
 			for i := range (100 - seed%100) * 20 {

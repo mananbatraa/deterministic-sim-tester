@@ -1,9 +1,11 @@
 package targets
 
 import (
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mananbatraa/deterministic-sim-tester/fault"
 	"github.com/mananbatraa/deterministic-sim-tester/target"
@@ -70,5 +72,105 @@ func TestWithoutFaults(t *testing.T) {
 				t.Errorf("%s counts nothing", tgt.Name)
 			}
 		}
+	}
+}
+
+// randomLoad draws limits for a workload of n operations in a run of the given
+// length.
+func randomLoad(r *rand.Rand, n int, length time.Duration) target.Load {
+	load := target.Load{Ops: 1 + r.IntN(n)}
+	if r.IntN(2) == 0 {
+		load.From = time.Duration(r.Int64N(int64(length)))
+	}
+	for i := 1; i <= load.Ops; i++ {
+		if r.IntN(3) == 0 {
+			load.Skip = append(load.Skip, i)
+		}
+	}
+	return load
+}
+
+// A part of the workload is no reason to fail for a correct system, or the shrinker
+// would find failures that are its own.
+func TestCorrectVersionsPassWithAPartOfTheWorkload(t *testing.T) {
+	for _, tgt := range All() {
+		if !tgt.Limits {
+			continue
+		}
+		t.Run(tgt.Name, func(t *testing.T) {
+			t.Parallel()
+			done := 0
+			for seed := range uint64(200) {
+				r := rand.New(rand.NewPCG(seed, 7))
+				load := randomLoad(r, 40, 12*time.Second)
+				rep, err := target.Execute(&tgt, target.Spec{Seed: seed, Load: load}, target.Options{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rep.Outcome != target.Pass {
+					t.Errorf("seed %d, %v: %s: %v %v", seed, load, rep.Outcome, rep.Failure, rep.Undecided)
+				}
+				if rep.Ops > load.Ops {
+					t.Errorf("seed %d: %d operations, although the limit is %d", seed, rep.Ops, load.Ops)
+				}
+				drift := slices.ContainsFunc(rep.Spec.Plan.Faults, func(f fault.Fault) bool { return f.Name() == string(fault.ClockDrift) })
+				if len(rep.History) > 0 && !drift && rep.History[0].Invoke.At < load.From-10*time.Millisecond {
+					t.Errorf("seed %d: the first operation begins at %v, not at %v", seed, rep.History[0].Invoke.At, load.From)
+				}
+				done += rep.Ops - len(load.Skip)
+			}
+			if done < 1000 {
+				t.Errorf("only %d operations", done)
+			}
+		})
+	}
+}
+
+// What comes before the last operation stays the same if there are no more after it,
+// and a limit that is not reached changes nothing.
+func TestALimitCutsOffTheEnd(t *testing.T) {
+	for _, tgt := range All() {
+		if !tgt.Limits {
+			continue
+		}
+		t.Run(tgt.Name, func(t *testing.T) {
+			t.Parallel()
+			for seed := range uint64(10) {
+				var all, some trace.Recorder
+				run := func(rec *trace.Recorder, load target.Load) target.Report {
+					rep, err := target.Execute(&tgt, target.Spec{Seed: seed, Load: load}, target.Options{Trace: rec})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return rep
+				}
+				full := run(&all, target.Load{})
+				if same := run(&trace.Recorder{}, target.Load{Ops: full.Ops}); same.Ops != full.Ops {
+					t.Errorf("seed %d: %d operations of %d", seed, same.Ops, full.Ops)
+				}
+				if full.Ops < 10 {
+					t.Fatalf("seed %d: only %d operations", seed, full.Ops)
+				}
+				half := run(&some, target.Load{Ops: full.Ops / 2})
+				if half.Ops != full.Ops/2 {
+					t.Errorf("seed %d: %d operations, want %d", seed, half.Ops, full.Ops/2)
+				}
+				equal := 0
+				for equal < len(some.Events) && some.Events[equal] == all.Events[equal] {
+					equal++
+				}
+				if tgt.Name != "wal" && equal < len(all.Events)/5 { // wal schedules everything in the beginning
+					t.Errorf("seed %d: only the first %d of %d events are the same", seed, equal, len(all.Events))
+				}
+				none := run(&trace.Recorder{}, target.Load{Ops: 1, Skip: []int{1}})
+				// Nothing can come up after the end of the workload.
+				if late := run(&trace.Recorder{}, target.Load{From: time.Hour}); late.Ops > 0 {
+					t.Errorf("seed %d: %d operations in spite of From", seed, late.Ops)
+				}
+				if len(none.History) > 0 || none.Counter("values acknowledged") > 0 {
+					t.Errorf("seed %d: something was done", seed)
+				}
+			}
+		})
 	}
 }

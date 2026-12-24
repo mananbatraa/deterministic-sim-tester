@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/mananbatraa/deterministic-sim-tester/fault"
 )
@@ -80,8 +81,42 @@ type reproJSON struct {
 	Target  string       `json:"target"`
 	Bug     string       `json:"bug,omitempty"`
 	Seed    uint64       `json:"seed,string"`
+	Load    *loadJSON    `json:"load,omitempty"`
 	Expect  *Expectation `json:"expect"`
 	Plan    *fault.Plan  `json:"plan"`
+}
+
+// loadJSON is a Load with a duration that people can read.
+type loadJSON struct {
+	From string `json:"from,omitempty"`
+	Ops  int    `json:"ops,omitempty"`
+	Skip []int  `json:"skip,omitempty"`
+}
+
+func (l Load) toJSON() *loadJSON {
+	if l.IsZero() {
+		return nil
+	}
+	out := &loadJSON{Ops: l.Ops, Skip: l.Skip}
+	if l.From != 0 {
+		out.From = l.From.String()
+	}
+	return out
+}
+
+func (l *loadJSON) load() (Load, error) {
+	if l == nil {
+		return Load{}, nil
+	}
+	out := Load{Ops: l.Ops, Skip: l.Skip}
+	if l.From != "" {
+		from, err := time.ParseDuration(l.From)
+		if err != nil {
+			return Load{}, fmt.Errorf("target: load: %w", err)
+		}
+		out.From = from
+	}
+	return out, out.Validate()
 }
 
 // Write writes the Repro as indented JSON.
@@ -94,7 +129,7 @@ func (r *Repro) Write(w io.Writer) error {
 	enc.SetIndent("", "  ")
 	err := enc.Encode(reproJSON{
 		Version: reproVersion, Target: r.Target, Bug: r.Spec.Bug, Seed: r.Spec.Seed,
-		Expect: &r.Expect, Plan: r.Spec.Plan,
+		Load: r.Spec.Load.toJSON(), Expect: &r.Expect, Plan: r.Spec.Plan,
 	})
 	if err != nil {
 		return fmt.Errorf("target: write repro: %w", err)
@@ -141,5 +176,9 @@ func ReadRepro(rd io.Reader) (Repro, error) {
 	default:
 		return Repro{}, fmt.Errorf("target: read repro: unknown outcome %q", e.Outcome)
 	}
-	return Repro{Target: in.Target, Spec: Spec{Bug: in.Bug, Seed: in.Seed, Plan: in.Plan}, Expect: *in.Expect}, nil
+	load, err := in.Load.load()
+	if err != nil {
+		return Repro{}, fmt.Errorf("target: read repro: %w", err)
+	}
+	return Repro{Target: in.Target, Spec: Spec{Bug: in.Bug, Seed: in.Seed, Plan: in.Plan, Load: load}, Expect: *in.Expect}, nil
 }

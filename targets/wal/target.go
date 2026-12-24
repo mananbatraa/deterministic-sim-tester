@@ -28,6 +28,7 @@ func Target() target.Target {
 		About:  "a write-ahead log on a disk that tears, fails and fills up",
 		Config: config,
 		Setup:  setup(None),
+		Limits: true,
 	}
 	for _, b := range Bugs() {
 		t.Bugs = append(t.Bugs, target.Bug{Name: b.String(), About: b.About(), Setup: setup(b)})
@@ -41,7 +42,7 @@ func config() (sim.Config, error) {
 }
 
 func setup(bug Bug) target.Setup {
-	return func(s *sim.Sim) (target.Instance, error) {
+	return func(s *sim.Sim, gate *target.Gate) (target.Instance, error) {
 		check := NewChecker(s, 0)
 		id := s.AddNode("log", func(sim.NodeID) sim.Node { return New(bug, check) })
 
@@ -51,7 +52,9 @@ func setup(bug Bug) target.Setup {
 			for i := range value {
 				value[i] = byte(load.Uint64())
 			}
-			s.Invoke(at, id, "append", func(ctx sim.Context, n sim.Node) { n.(*Log).Append(ctx, value) })
+			if at >= gate.Wait() && gate.Next() == target.Go {
+				s.Invoke(at, id, "append", func(ctx sim.Context, n sim.Node) { n.(*Log).Append(ctx, value) })
+			}
 			gap := 40 * ms
 			if at > healed {
 				gap = time.Second
@@ -60,7 +63,9 @@ func setup(bug Bug) target.Setup {
 		}
 
 		checks := invariant.New(s)
-		checks.Progress("the log works after healing", healed, runEnd-healed, func() int { return check.Stats().Acked })
+		if !gate.Limited() {
+			checks.Progress("the log works after healing", healed, runEnd-healed, func() int { return check.Stats().Acked })
+		}
 		s.At(runEnd+healed, "final crash", func() { s.Crash(id); s.Restart(id) })
 		return target.Instance{
 			// Kinds that damage data silently are left out unless someone asks for

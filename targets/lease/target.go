@@ -28,6 +28,7 @@ func Target() target.Target {
 		About:  "a file guarded by a lock with leases and fencing tokens",
 		Config: config,
 		Setup:  setup(None),
+		Limits: true,
 	}
 	for _, b := range Bugs() {
 		t.Bugs = append(t.Bugs, target.Bug{Name: b.String(), About: b.About(), Setup: setup(b)})
@@ -48,7 +49,7 @@ func config() (sim.Config, error) {
 }
 
 func setup(bug Bug) target.Setup {
-	return func(s *sim.Sim) (target.Instance, error) {
+	return func(s *sim.Sim, gate *target.Gate) (target.Instance, error) {
 		rec := history.NewRecorder(s.Now)
 		checks := invariant.New(s)
 		locker := s.AddNode("locker", func(sim.NodeID) sim.Node { return NewLocker(bug) })
@@ -72,13 +73,15 @@ func setup(bug Bug) target.Setup {
 		}
 		checks.Always("every token belongs to one lease", func() error { return tokenErr })
 
-		load := Workload{Pause: 100 * time.Millisecond, Work: 250 * time.Millisecond, Retry: 100 * time.Millisecond, Until: end}
+		load := Workload{Pause: 100 * time.Millisecond, Work: 250 * time.Millisecond, Retry: 100 * time.Millisecond, Until: end, Gate: gate}
 		for _, name := range []string{"ann", "bob", "cy"} {
 			s.AddNode(name, func(sim.NodeID) sim.Node { return NewClient(locker, storage, load, rec, watch) })
 		}
 		// Whose turn it is depends on luck: the lock has no queue, so nobody is promised
 		// to get it in time. But somebody has to.
-		checks.Progress("updates go on after healing", healed, end-healed, func() int { return updates })
+		if !gate.Limited() {
+			checks.Progress("updates go on after healing", healed, end-healed, func() int { return updates })
+		}
 		s.At(end+5*time.Second, "done", s.Stop)
 		return target.Instance{
 			Faults: fault.Profile{End: healed, MaxFaults: 12},

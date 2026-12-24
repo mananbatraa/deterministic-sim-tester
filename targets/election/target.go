@@ -48,7 +48,7 @@ func config() (sim.Config, error) {
 }
 
 func setup(bug Bug) target.Setup {
-	return func(s *sim.Sim) (target.Instance, error) {
+	return func(s *sim.Sim, _ *target.Gate) (target.Instance, error) {
 		for i := range nodes {
 			s.AddNode("node-"+strconv.Itoa(i), func(sim.NodeID) sim.Node { return NewNode(bug) })
 		}

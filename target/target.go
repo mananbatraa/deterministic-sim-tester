@@ -36,11 +36,15 @@ type Target struct {
 	Setup Setup
 	// Bugs are versions with a planted mistake.
 	Bugs []Bug
+	// Limits says that the workload of every version asks its [Gate], so that a
+	// [Load] has an effect.
+	Limits bool
 }
 
 // Setup adds the nodes, the workload and the checks to a fresh run. It must
-// build new state on every call.
-type Setup func(s *sim.Sim) (Instance, error)
+// build new state on every call. The workload asks the gate before every operation
+// if the target says that it does; see [Target.Limits].
+type Setup func(s *sim.Sim, gate *Gate) (Instance, error)
 
 // Bug is a version of a target with a planted mistake.
 type Bug struct {
@@ -106,6 +110,8 @@ type Spec struct {
 	// Kinds, if not empty, makes a plan that is drawn use all of these kinds of
 	// fault and no others. It has no effect on an explicit Plan.
 	Kinds []fault.Kind
+	// Load limits the workload. Not every target allows that.
+	Load Load
 }
 
 // setup returns the version of the target that has the given bug.
