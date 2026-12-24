@@ -288,9 +288,10 @@ func TestFailures(t *testing.T) {
 // What the program computes without a host call cannot be counted, only timed. Real
 // time must not decide about the system under test.
 func TestAnEndlessLoopIsNoVerdict(t *testing.T) {
-	w := start(t, sim.Config{}, wasm.Config{Timeout: 100 * time.Millisecond}, "loop")
+	// Long enough to start the program on a busy machine with the race detector.
+	w := start(t, sim.Config{}, wasm.Config{Timeout: 3 * time.Second}, "loop")
 	f := w.Run().Failure
-	if f == nil || f.Kind != sim.FailAborted || f.At != time.Second || !strings.Contains(f.Msg, "100ms of real time") {
+	if f == nil || f.Kind != sim.FailAborted || f.At != time.Second || !strings.Contains(f.Msg, "3s of real time") {
 		t.Fatal(f)
 	}
 }
