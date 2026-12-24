@@ -25,7 +25,7 @@ import (
 func firstFailure(t *testing.T, tgt *target.Target, bug string) target.Repro {
 	t.Helper()
 	o := sweep.Options{Spec: target.Spec{Bug: bug}, Seeds: 1000, StopAfter: 1}
-	if k, ok := known[tgt.Name+"/"+bug]; ok && tgt.Name != "pool" { // whose seeds depend on the version of Go
+	if k, ok := known[tgt.Name+"/"+bug]; ok && tgt.Name != "pool" && tgt.Name != "httpkv" { // whose seeds depend on the version of Go
 		o.Spec.Seed, o.Seeds = k.seed, 1
 	}
 	var r target.Repro
@@ -78,10 +78,12 @@ var known = map[string]limits{
 	"election/count-twice":     {8, [3]int{0, 1, 0}, [3]int{0, 1, 0}},
 	"election/stale-vote":      {27, [3]int{0, 1, 0}, [3]int{0, 1, 0}},
 	"election/forget-own-vote": {8, [3]int{0, 1, 0}, [3]int{0, 1, 0}},
-	"lease/no-fencing":         {2, [3]int{0, 1, 6}, [3]int{0, 1, 3}},
-	"lease/fence-writes":       {438, [3]int{1, 0, 5}, [3]int{1, 0, 5}},
-	"lease/forget-fence":       {202, [3]int{1, 1, 11}, [3]int{1, 1, 11}},
-	"lease/forget-token":       {2, [3]int{1, 0, 2}, [3]int{1, 0, 2}},
+	// The program is built with the Go that runs the test, as that of pool is.
+	"httpkv/one-read":    {0, [3]int{0, 0, 2}, [3]int{0, 0, 2}},
+	"lease/no-fencing":   {2, [3]int{0, 1, 6}, [3]int{0, 1, 3}},
+	"lease/fence-writes": {438, [3]int{1, 0, 5}, [3]int{1, 0, 5}},
+	"lease/forget-fence": {202, [3]int{1, 1, 11}, [3]int{1, 1, 11}},
+	"lease/forget-token": {2, [3]int{1, 0, 2}, [3]int{1, 0, 2}},
 	// The program is built with the Go that runs the test, and another version makes other
 	// choices, so these are not as sharp and have no seed.
 	"pool/late-count":    {0, [3]int{1, 0, 0}, [3]int{0, 0, 0}},
@@ -106,6 +108,9 @@ var known = map[string]limits{
 func TestEveryPlantedBugBecomesSmall(t *testing.T) {
 	for _, tgt := range targets.All() {
 		for _, bug := range tgt.BugNames() {
+			if tgt.Name == "httpkv" && bug != "one-read" {
+				continue // a run takes 100 times as long as one of the others, and the rest is no different
+			}
 			t.Run(tgt.Name+"/"+bug, func(t *testing.T) {
 				t.Parallel()
 				repro := firstFailure(t, &tgt, bug)

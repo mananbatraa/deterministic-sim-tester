@@ -64,6 +64,25 @@ func TestRecorder(t *testing.T) {
 	}
 }
 
+func TestAnsweredCountsRepliesByClient(t *testing.T) {
+	r := NewRecorder(ticker())
+	for i, end := range []func(id int) error{
+		func(id int) error { return r.OK(id, Reply{}) },
+		func(id int) error { return r.OK(id, Reply{OK: true}) },
+		func(id int) error { return r.Fail(id, "refused") },
+		func(id int) error { return r.Info(id, "timeout") },
+		func(int) error { return nil },
+	} {
+		must(t, end(r.Invoke(7, Call{Do: Read, Key: "x"})))
+		if got, want := r.Answered(7), min(i+1, 2); got != want {
+			t.Errorf("after %d operations: %d answered, want %d", i+1, got, want)
+		}
+	}
+	if n := r.Answered(8); n != 0 {
+		t.Errorf("a client that did nothing has %d answers", n)
+	}
+}
+
 func TestRecorderOverlappingCallsOfOneClient(t *testing.T) {
 	r := NewRecorder(ticker())
 	a := r.Invoke(7, Call{Do: Read})

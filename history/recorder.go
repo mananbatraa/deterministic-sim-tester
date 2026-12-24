@@ -20,13 +20,14 @@ type Recorder struct {
 	pos       int
 	processes int
 	idle      map[int][]int // by client: processes that can take an operation
+	answered  map[int]int   // by client: operations with a reply
 }
 
 // NewRecorder returns an empty recorder that takes the time from now, usually
 // the Now method of a sim.Sim. Do not use the clock of a node, which may be
 // wrong.
 func NewRecorder(now func() time.Duration) *Recorder {
-	return &Recorder{now: now, idle: map[int][]int{}}
+	return &Recorder{now: now, idle: map[int][]int{}, answered: map[int]int{}}
 }
 
 func (r *Recorder) moment() Moment {
@@ -78,6 +79,9 @@ func (r *Recorder) complete(id int, outcome Outcome, reply Reply, note string) e
 	}
 	o := &r.ops[id]
 	o.Outcome, o.Reply, o.Note, o.Return = outcome, reply, note, r.moment()
+	if outcome == OK {
+		r.answered[o.Client]++
+	}
 	if outcome != Info {
 		r.idle[o.Client] = append(r.idle[o.Client], o.Process)
 		slices.Sort(r.idle[o.Client])
@@ -87,6 +91,9 @@ func (r *Recorder) complete(id int, outcome Outcome, reply Reply, note string) e
 
 // Len returns how many operations were invoked.
 func (r *Recorder) Len() int { return len(r.ops) }
+
+// Answered returns how many operations of a client have got a reply.
+func (r *Recorder) Answered(client int) int { return r.answered[client] }
 
 // Open reports whether an operation waits for its completion.
 func (r *Recorder) Open(id int) bool {

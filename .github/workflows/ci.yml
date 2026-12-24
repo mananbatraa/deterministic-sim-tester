@@ -27,7 +27,7 @@ jobs:
       - name: vet
         run: |
           go vet ./...
-          GOOS=wasip1 GOARCH=wasm go vet ./guest ./guests/... ./wasm/testdata/guest
+          GOOS=wasip1 GOARCH=wasm go vet ./guest ./guests/... ./wasm/testdata/guest ./wasm/testdata/files ./wasm/bridge/testdata/peer
       - name: test
         run: go test -race -count=1 ./...
       - name: test on 32 bits
@@ -38,7 +38,9 @@ jobs:
         run: |
           go build -o dst ./cmd/dst
           for target in $(./dst list -q); do
-            ./dst sweep "$target" -seed $((GITHUB_RUN_NUMBER * 1000000)) -seeds 1000 -check-determinism
+            seeds=1000
+            if [ "$target" = httpkv ]; then seeds=150; fi # four real programs with net/http in every run
+            ./dst sweep "$target" -seed $((GITHUB_RUN_NUMBER * 1000000)) -seeds $seeds -check-determinism
           done
 
   lint:
