@@ -1,0 +1,408 @@
+package wasm
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"iter"
+	"math"
+	"math/bits"
+	"strings"
+	"time"
+
+	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/api"
+	"github.com/tetratelabs/wazero/sys"
+
+	"github.com/mananbatraa/deterministic-sim-tester/internal/canon"
+	"github.com/mananbatraa/deterministic-sim-tester/sim"
+	"github.com/mananbatraa/deterministic-sim-tester/trace"
+)
+
+// Default budgets.
+const (
+	// DefaultMaxCalls bounds the host calls between two sleeps if Config sets no
+	// limit.
+	DefaultMaxCalls = 1_000_000
+	// DefaultTimeout bounds the real time between two sleeps if Config sets no
+	// limit.
+	DefaultTimeout = time.Minute
+)
+
+const (
+	never = time.Duration(math.MaxInt64)
+
+	maxLine   = 64 << 10 // a longer line is split
+	maxStderr = 64 << 10 // how much is kept to explain a failure
+
+	wakeTag = "wake"
+)
+
+// Call is a function that the harness offers to the program. It runs as part of a
+// callback of the node, so ctx is valid until it returns, and takes no virtual time.
+// To answer later, return at once and [Guest.Post] the result. The program sees the
+// text of an error, which must not differ between equal runs.
+type Call func(ctx sim.Context, g *Guest, req []byte) ([]byte, error)
+
+// Config describes the program that runs on a node.
+type Config struct {
+	// Module is the program.
+	Module *Module
+	// Args are the arguments of the program, beginning with its name.
+	Args []string
+	// Env is its environment, as KEY=value.
+	Env []string
+	// Calls are the host calls that the program may use, by name.
+	Calls map[string]Call
+	// Receive handles the messages that other nodes send to this one, usually by
+	// passing them on with [Guest.Post]. Without it, a message fails the run.
+	Receive func(ctx sim.Context, g *Guest, from sim.NodeID, msg sim.Message)
+	// MaxCalls is how many host calls the program may make without going to sleep.
+	// A program that needs more is taken to spin, which fails the run
+	// (sim.FailLivelock). Zero means DefaultMaxCalls.
+	MaxCalls uint64
+	// Timeout is how much real time the program may take without going to sleep. It
+	// stops loops that do not even call the host. As it depends on the machine, it
+	// is no verdict: the run ends with sim.FailAborted. Zero means DefaultTimeout.
+	Timeout time.Duration
+}
+
+// New returns a factory that starts the program at every boot of a node.
+func New(cfg Config) (sim.Factory, error) {
+	if cfg.Module == nil {
+		return nil, errors.New("wasm: Config.Module is missing")
+	}
+	if cfg.Timeout < 0 {
+		return nil, fmt.Errorf("wasm: Config.Timeout is negative: %v", cfg.Timeout)
+	}
+	for _, s := range append(append([]string{}, cfg.Args...), cfg.Env...) {
+		if strings.ContainsRune(s, 0) {
+			return nil, fmt.Errorf("wasm: the argument or variable %q contains a zero byte", s)
+		}
+	}
+	if len(cfg.Args) == 0 {
+		cfg.Args = []string{"guest"}
+	}
+	if cfg.MaxCalls == 0 {
+		cfg.MaxCalls = DefaultMaxCalls
+	}
+	if cfg.Timeout == 0 {
+		cfg.Timeout = DefaultTimeout
+	}
+	return func(sim.NodeID) sim.Node { return &Guest{cfg: cfg} }, nil
+}
+
+// Guest is one run of a program, from the boot of its node to its end or to the
+// next crash. It is a [sim.Node] and a [sim.Closer]: a run that has guests must end with
+// [sim.Sim.Close], or their memory is never freed.
+//
+// The program runs in a coroutine. It has control only during a callback of the node,
+// until it goes to sleep, so there is never more than one thing going on.
+type Guest struct {
+	cfg Config
+	ctx sim.Context // of the callback in progress
+
+	next    func() (parked, bool)
+	stop    func()
+	yield   func(parked) bool
+	life    context.Context // ends when the program is to stop computing
+	cancel  context.CancelFunc
+	mod     api.Module
+	running bool // the program has control
+	closing bool // the node is gone, or the run is over
+	ended   bool // the program has ended
+
+	parked parked
+	timer  sim.TimerID // zero if none is armed
+
+	calls  uint64 // host calls so far
+	burst  uint64 // host calls since the program last slept
+	digest digest
+
+	inbox  []byte
+	answer []byte    // of the last host call
+	lines  [2][]byte // unfinished lines of stdout and stderr
+	stderr []byte    // the end of what was written there
+
+	exited  bool // proc_exit was called or the program returned
+	code    uint32
+	failure *sim.Failure // why the host ended the program
+	err     error        // how the program ended if it did not exit
+}
+
+var (
+	_ sim.Node   = (*Guest)(nil)
+	_ sim.Closer = (*Guest)(nil)
+)
+
+// parked is what a sleeping program waits for.
+type parked struct {
+	until time.Duration // on the monotonic clock of the node; never if there is no limit
+	inbox bool          // wakes up when something arrives
+}
+
+func (p parked) String() string {
+	switch {
+	case p.until == never:
+		return "waits for a message"
+	case p.inbox:
+		return "waits for a message or until " + p.until.String()
+	default:
+		return "sleeps until " + p.until.String()
+	}
+}
+
+// Exited returns the exit code of the program if it has ended by itself.
+func (g *Guest) Exited() (code int, ok bool) { return int(int32(g.code)), g.exited }
+
+// Calls returns how many host calls the program has made.
+func (g *Guest) Calls() uint64 { return g.calls }
+
+// Start starts the program and lets it run until it first goes to sleep.
+func (g *Guest) Start(ctx sim.Context) {
+	g.life, g.cancel = context.WithCancel(context.Background())
+	g.next, g.stop = iter.Pull(g.run)
+	g.resume(ctx)
+}
+
+// Receive hands a message to Config.Receive.
+func (g *Guest) Receive(ctx sim.Context, from sim.NodeID, msg sim.Message) {
+	if g.cfg.Receive == nil {
+		ctx.Failf("the program got a %T from %v, but its Config has no Receive", msg, from)
+		return
+	}
+	g.cfg.Receive(ctx, g, from, msg)
+}
+
+// Timer wakes the program.
+func (g *Guest) Timer(ctx sim.Context, id sim.TimerID, _ string) {
+	if id == g.timer {
+		g.timer = 0
+		g.resume(ctx)
+	}
+}
+
+// Post puts a frame into the inbox of the program, and wakes the program if it waits for
+// that. ctx must be the context of a callback of the node. A program that has ended
+// gets nothing.
+func (g *Guest) Post(ctx sim.Context, frame []byte) {
+	if g.ended || g.closing {
+		return
+	}
+	g.inbox = binary.LittleEndian.AppendUint32(g.inbox, uint32(len(frame)))
+	g.inbox = append(g.inbox, frame...)
+	if !g.parked.inbox {
+		return // it has control, or sleeps; it will see the frame when it looks
+	}
+	if g.timer != 0 {
+		ctx.CancelTimer(g.timer)
+		g.timer = 0
+	}
+	g.resume(ctx)
+}
+
+// Close ends the program without letting it do anything more.
+func (g *Guest) Close() {
+	g.closing = true
+	if g.stop == nil || g.running {
+		return // the next host call ends it
+	}
+	g.stop()
+	g.cancel()
+}
+
+// resume gives control to the program until it sleeps or ends.
+func (g *Guest) resume(ctx sim.Context) {
+	g.ctx, g.burst, g.parked = ctx, 0, parked{}
+	watchdog := time.AfterFunc(g.cfg.Timeout, g.cancel) //dst:allow only stops an endless loop, and the run is then void
+	g.running = true
+	p, alive := g.next()
+	g.running = false
+	watchdog.Stop()
+
+	if alive {
+		g.parked = p
+		g.trace(p.String())
+		if p.until != never {
+			g.timer = ctx.SetTimer(p.until-ctx.Now(), wakeTag)
+		}
+	} else {
+		g.ended = true
+		g.cancel()
+		g.finish() // without effect if the node has crashed
+	}
+	g.ctx = nil
+}
+
+// trace records what the program did since it last slept. The digest covers all of its
+// host calls, so that two runs that differ are told apart at once.
+func (g *Guest) trace(what string) {
+	sim.DeviceOf(g.ctx).Trace(trace.KindGuest, "", g.calls, uint64(g.digest), what)
+}
+
+// run is the body of the coroutine.
+func (g *Guest) run(yield func(parked) bool) {
+	g.yield = yield
+	ctx := context.WithValue(g.life, guestKey{}, g)
+	// The empty name allows any number of instances.
+	cfg := wazero.NewModuleConfig().WithName("").WithStartFunctions()
+	mod, err := g.cfg.Module.runtime.InstantiateModule(ctx, g.cfg.Module.code, cfg)
+	if err != nil {
+		g.failure = &sim.Failure{Kind: sim.FailAborted, Msg: "cannot start the program: " + err.Error(), Err: err}
+		return
+	}
+	g.mod = mod
+	_, g.err = mod.ExportedFunction(startFunction).Call(ctx)
+	if g.err == nil {
+		g.exited = true // _start returned, which no Go program does
+	}
+	if err := mod.Close(ctx); err != nil && g.err == nil {
+		g.err = err
+	}
+}
+
+// park suspends the program. It returns when there may be a reason to continue.
+func (g *Guest) park(p parked) {
+	if !g.yield(p) {
+		g.unwind()
+	}
+}
+
+// unwind leaves the program from within a host call. It does not return.
+func (g *Guest) unwind() {
+	const code = 1 // nobody looks at it
+	_ = g.mod.CloseWithExitCode(g.life, code)
+	panic(sys.NewExitError(code))
+}
+
+// abort ends the program with a failure of the run. It does not return.
+func (g *Guest) abort(f sim.Failure) {
+	g.failure = &f
+	g.unwind()
+}
+
+// exit is the regular end of the program. It does not return.
+func (g *Guest) exit(code uint32) {
+	g.exited, g.code = true, code
+	g.unwind()
+}
+
+// count charges a host call to the budget.
+func (g *Guest) count(name string) {
+	if g.closing {
+		g.unwind() // the node crashed in the middle of a callback
+	}
+	g.calls++
+	g.burst++
+	if g.burst > g.cfg.MaxCalls {
+		g.abort(sim.Failure{
+			Kind: sim.FailLivelock,
+			Msg:  fmt.Sprintf("the program made %d host calls without going to sleep; the next was %s", g.cfg.MaxCalls, name),
+		})
+	}
+	g.digest.bytes([]byte(name))
+}
+
+// finish looks at how the program ended.
+func (g *Guest) finish() {
+	for i := range g.lines {
+		if len(g.lines[i]) > 0 {
+			g.log(i, g.lines[i])
+			g.lines[i] = nil
+		}
+	}
+	f := g.failure
+	var stopped *sys.ExitError
+	switch {
+	case f != nil:
+		g.trace("was stopped")
+	case g.exited:
+		g.trace(fmt.Sprintf("exited with code %d", int32(g.code)))
+		f = g.judgeExit()
+	case errors.As(g.err, &stopped):
+		f = &sim.Failure{
+			Kind: sim.FailAborted, Err: g.err,
+			Msg: fmt.Sprintf("the program computed for more than %v of real time without going to sleep; it may be in an endless loop", g.cfg.Timeout),
+		}
+	default: // a trap, or a panic in a function of the harness
+		first, _, _ := strings.Cut(g.err.Error(), "\n")
+		f = &sim.Failure{Kind: sim.FailPanic, Err: g.err, Msg: first, Stack: g.err.Error()}
+	}
+	if f != nil {
+		if f.Stack == "" {
+			f.Stack = string(g.stderr)
+		}
+		sim.DeviceOf(g.ctx).Fail(*f)
+	}
+}
+
+// judgeExit returns the failure that an exit code means, or nil. The Go runtime ends
+// with code 2 after a panic and after errors of its own, and says why on stderr.
+func (g *Guest) judgeExit() *sim.Failure {
+	if g.code == 0 {
+		return nil
+	}
+	f := &sim.Failure{Kind: sim.FailExit, Msg: fmt.Sprintf("the program exited with code %d", int32(g.code))}
+	if g.code != 2 {
+		return f
+	}
+	for _, line := range bytes.Split(g.stderr, []byte("\n")) { // the last one counts
+		msg, fatal := bytes.CutPrefix(line, []byte("fatal error: "))
+		switch {
+		case fatal && bytes.HasSuffix(msg, []byte("deadlock!")):
+			f.Kind, f.Msg = sim.FailDeadlock, string(msg)
+		case fatal, bytes.HasPrefix(line, []byte("panic: ")):
+			f.Kind, f.Msg = sim.FailPanic, string(line)
+		}
+	}
+	return f
+}
+
+// write takes output of the program and logs it line by line.
+func (g *Guest) write(fd int, p []byte) {
+	if fd == fdStderr {
+		g.stderr = append(g.stderr, p...)
+		if len(g.stderr) > 2*maxStderr {
+			g.stderr = append([]byte{}, g.stderr[len(g.stderr)-maxStderr:]...)
+		}
+	}
+	i := fd - fdStdout
+	g.lines[i] = append(g.lines[i], p...)
+	buf := g.lines[i]
+	for {
+		end := bytes.IndexByte(buf, '\n')
+		skip := 1
+		if end < 0 || end > maxLine {
+			if len(buf) <= maxLine {
+				break
+			}
+			end, skip = maxLine, 0
+		}
+		g.log(i, buf[:end])
+		buf = buf[end+skip:]
+	}
+	g.lines[i] = buf
+}
+
+func (g *Guest) log(stream int, line []byte) {
+	if stream == fdStderr-fdStdout {
+		g.ctx.Logf("stderr: %s", line)
+		return
+	}
+	g.ctx.Logf("%s", line)
+}
+
+// digest is a running hash of what goes between the program and the host.
+type digest uint64
+
+func (d *digest) uint64(v uint64) {
+	const prime = 0x9e3779b97f4a7c15
+	*d = digest(bits.RotateLeft64((uint64(*d)^v)*prime, 29))
+}
+
+func (d *digest) bytes(b []byte) {
+	d.uint64(uint64(len(b)))
+	d.uint64(canon.Hash64(b))
+}
