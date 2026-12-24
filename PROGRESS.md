@@ -40,19 +40,21 @@ Handoff file between build runs. Read docs/DESIGN.md first.
 
 - Run 8 (Dec 24 17:50): milestone done. `wasm`: a Go program compiled for wasip1 runs as an ordinary `sim.Node` in a coroutine (`iter.Pull`) under wazero. Time passes only in `poll_oneoff`, which suspends the program until its timer or a frame in its inbox (descriptor 3, `Guest.Post`); random numbers from the node's stream; output as log events; host calls by name (`Config.Calls`); budgets for host calls and, as a non-verdict, for real time; panic, exit code, deadlock, livelock and unsupported functions are separate failures; a digest of all host calls in the trace (`trace.KindGuest`). `guest`: `Call`, `Recv`, `Failf`. `guests`: builds, compiles and caches programs. Kernel: `sim.Closer`, `Sim.Close`, `DeviceOf`, `Device.Fail`, `FailExit`, `FailDeadlock`, `FailAborted`. New target `pool` (ordinary Go code in `guests/pool`, five planted bugs, all found within 100 seeds; the correct version passes 10,000 fresh seeds). `internal/spike` is gone. 442 tests pass, also under -race, lint clean; on 32-bit x86 the changed packages were run here and CI runs all. 45 deliberate bugs were injected by hand (two had to be rewritten to compile): 20 survived at first; 13 of them got tests, and the other 7 showed code that was not needed or change nothing.
 
+- Run 9 (Dec 24 23:50): milestone done. `sim/tcp`: reliable streams over `sim/net` (handshake, windows, retransmission, reassembly, half close, keep-alive, resets, random connection numbers). `wasm`: package `os` works on `sim.Disk` in `Config.Dir`; `Extension`s with channels of their own in the inbox (`Guest.PostOn`); `dst.buggify`. `wasm/bridge`: `Connections` and `Workload`. `guest`: `Listen`, `Dial`, `DialContext`, `Conn`, `Listener`, `Hostname`, `Pause`, `Begin`, `Buggify`; `Recv` has no error any more. `guest.Conn` passes `nettest.TestConn`, and `net/http` runs on it, also under faults. New target `httpkv` (server and clients are four real Go programs; seven planted bugs, all found within the first 80 seeds here; the correct server passes 150 seeds in the tests). `fault.Profile.Aftershocks`: a crash soon after a crash. Instances of programs reuse their memory (`wasm/memory.go`), which halved the time of the slow race tests. 501 tests pass, also under -race, lint clean; on 32-bit x86 the new native packages were run here and CI runs all. Files behave like those of the machine in 60 random sequences of 400 operations. 40 deliberate bugs were injected by hand: 19 survived at first, and all of them are caught now, most by the new packet-by-packet tests in `sim/tcp/script_test.go`.
+
 Nothing unfinished.
 
-## Next (run 9)
+## Next (run 10)
 
-The `guest` SDK: simulated connections and files for Go programs, and the host side of them.
+The harness for raft-kv-store: `guests/raftkv` and `targets/raftkv`. Changes to raft-kv-store itself only by pull request.
 
-- **Every cluster node is a guest of its own**, not all in one guest. Then crashes, pauses, disks and clocks per node already work, and the fault plans apply unchanged. The older text of the schedule ("cluster in one guest") is out of date.
-- Host side (a new package, for example `wasm/bridge`): offers `Config.Calls` and `Config.Receive` for a node. Outgoing data becomes a `sim.Message` with `ctx.Send`; arriving messages are turned into frames with `Guest.Post`. A frame needs a type byte (connection opened, data, closed, disk operation finished, workload request).
-- Connections: `guest.Listen(addr)` and `guest.Dial(ctx, addr)` that return real `net.Listener` / `net.Conn` values with deadlines, so that `net/http` and gRPC-like code runs on them. TCP promises order and no loss, but `sim/net` loses, repeats and reorders packets: put sequence numbers, acknowledgements and retransmission into the host side, let a connection die after a timeout, and reset it when the other node has crashed (an unknown connection is answered with a reset). Names of nodes are the addresses.
-- One goroutine in the SDK reads `Recv` and distributes frames. `Recv` waits together with timers, so nothing else is needed. That goroutine also hides deadlocks of the program from the Go runtime (it waits for the inbox), so liveness checks have to find them.
-- Files: calls that map to `sim.Disk`. `Sync` is asynchronous there, so the answer comes as a frame and the goroutine that called it waits on a channel.
-- Client workload: a call that records invocations and completions in `history.Recorder`, or clients as native nodes that talk to the guests; the second is simpler to judge and to shrink (`target.Gate`).
-- Test: an echo service and an `net/http` server with several guests under `net.Hostile`, partitions, crashes; the same seed gives the same hash; compare the byte streams with a model.
+- **One guest per Raft node**, built from the public package `raft` of github.com/mananbatraa/raft-kv-store as a dependency (check its go directive: go.mod here must stay at 1.25.0; if that is not possible, use a module of its own in `guests/raftkv` and teach `guests.Build` about it).
+- Transport: write a small one over `guest.DialContext` / `guest.Listen` if the one of the project insists on package `net` (which does not leave a guest). Storage: the real `FileStorage` with `Config.Dir: "/data"`. Its folder must be flat: subdirectories cannot be simulated, and the run ends with a message that says so.
+- Clients: `bridge.Workload` with `guest.Begin`, or native nodes; `lincheck.KV` as in `httpkv`. Give clients a random patience, and let them pause (100 ms in `httpkv`) before they try again: a client that repeats its lost write at once hides that it was lost.
+- Invariants of Raft: one leader per term, log matching, leader completeness, applied entries never change. The guests can report state with a host call of the harness (`Config.Calls`) that feeds `invariant.Fixed`.
+- Profile: 3 nodes, `MaxDown: 1`, `Aftershocks: 0.5`; first a sweep without faults, then with.
+- A suspicion to check first: `NewFileStorage` seems to replay the log and to use what it finds, without a sync, after the process was killed. That is the bug `trust-cache` of `httpkv`: `Kill`, then `Crash` before the next sync.
+- Then sweep, shrink what fails, and find out whether the harness or raft-kv-store is wrong before calling it a finding. Findings go to docs/findings.md (run 12).
 
 ## Notes for runs
 
@@ -78,7 +80,7 @@ The `guest` SDK: simulated connections and files for Go programs, and the host s
 - `lincheck`: write distinct values (`<client>.<number>`) in workloads. That finds more and is faster to check, above all for queues, which can run out of budget.
 - The clients in `targets/register` must not be restarted; list them in `Profile.Clients`. `ForgetSessions` is the rarest planted bug (10 of 300 seeds), because the same request has to arrive on both sides of a crash.
 - When fuzzing a target whose coverage varies (anything with JSON), add `-fuzzminimizetime 5x`, or the fuzzer spends all its time on minimizing.
-- `go test -race ./...` takes about six minutes here; `shrink` (three minutes), `fault`, `targets/wal` and `internal/detlint` are the slow ones.
+- `go test -race ./...` takes about 15 minutes here since `httpkv` is there; `shrink` and `targets/httpkv` (ten minutes each side by side), `targets`, `internal/detlint` and `fault` are the slow ones. Real programs are about three times slower under the race detector. Give it `-timeout 30m`.
 - A new target goes into `targets/targets.go` and into `enginePackages` in `internal/detlint`. `targets_test.go` then checks every version of it for determinism.
 - Before you call a liveness failure of a target a bug, look at the trace. `net.Hostile` has bursts of loss that last for a number of packets, not for a time: a node that sends little can be cut off for 15 s after healing. That is why `lease` only promises that updates go on, and not that every client gets its turn.
 - To make a rare bug more frequent, add a `Buggify` point where the correct code could legally do something unusual (`abd`: give up in the middle of a store; `lease`: be held up before a write), and look for places in the target that hide the bug.
@@ -86,8 +88,15 @@ The `guest` SDK: simulated connections and files for Go programs, and the host s
 - A test that counts how often the interesting thing happened ("too quiet") is worth having: it caught that refused requests were never seen in `lease`.
 - For mutation tests, copy the repository to a temporary folder per mutant and run only the package concerned, two at a time.
 - `wasm`: a run with guests must end with `Sim.Close` (`target` and `sim.CheckDeterminism` do that). Seeds of a guest belong to its binary, so tests must not pin seeds or hashes of `pool`: CI builds it with another version of Go than the sandbox. `GOTOOLCHAIN=go1.25.0 go test ./wasm ./targets/pool` tries that here.
-- Guest programs for tests are in `wasm/testdata/guest`, one per feature, chosen by the first argument. `go vet ./...` does not see code for wasip1; run `GOOS=wasip1 GOARCH=wasm go vet ./guest ./guests/... ./wasm/testdata/guest`.
+- Guest programs for tests are in `wasm/testdata/guest`, one per feature, chosen by the first argument. `go vet ./...` does not see code for wasip1; run `GOOS=wasip1 GOARCH=wasm go vet ./guest ./guests/... ./wasm/testdata/guest ./wasm/testdata/files ./wasm/bridge/testdata/peer`. The same environment works for golangci-lint; its two findings in `wasm/testdata/guest` (a nil map, an endless recursion) are intended.
 - The machine code of guests is cached in `~/.cache/dst/wasm`. Without it, compiling takes 1 s, and 11 s under the race detector.
 - The Go runtime sleeps for about 2 ms (virtual) before it reports a fatal error, so `Failure.At` is a little late.
 - Opening a file in a guest fails with ENOENT, as programs look for optional files (time zones, MIME types). Anything that would have an effect ends the run.
 - Mutation tests with `./wasm` need memory: a mutant without a memory limit makes the kernel kill processes. Run two at a time.
+- Run `dst` inside of the repository, because it builds the guest programs from their source.
+- `sim/tcp` is also there for native nodes. Its timers have the tag `tcp.Tag`; pass every timer and message to the stack first.
+- A sync in a guest stops all goroutines until the disk is done (one thread). `File.Sync` in one goroutine and a race with another one cannot be found this way.
+- golang.org/x/net is pinned to v0.47.0, because later versions want go 1.26.
+- wazero's `WithCloseOnContextDone`, which ends programs that never sleep, costs about half of the time of a run of `httpkv` (948 ms against 430 ms). Run 14 could look for something cheaper.
+- `httpkv` takes 0.3 to 1 s of processor time per seed, about 100 times that of a native target. CI sweeps 150 seeds of it, and `shrink_test.go` shrinks only one of its bugs.
+- How rare bugs of `httpkv` were made findable: a long window between write and sync (group commit with 40 ms), clients that give up or wait before they repeat, and `Aftershocks`. More faults made it worse: the server was down or its disk was busy most of the time, and with 30 per kind the queue of slow syncs outlasted the healing.

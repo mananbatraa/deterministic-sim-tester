@@ -77,6 +77,7 @@ within 1000 seeds:
 | [`register`](targets/register/register.go): one server and its clients | four server bugs, one mistake of the test | 3% to 96% |
 | [`wal`](targets/wal/wal.go): a write-ahead log on a bad disk | six storage bugs | 7% to 82% |
 | [`pool`](targets/pool/target.go): real Go code, goroutines that share connections | five bugs with timeouts and full pools | 13% to 99% |
+| [`httpkv`](targets/httpkv/target.go): a real `net/http` server and its clients | seven bugs with syncs, torn logs, repeated requests and partial reads | 1% to 98% |
 
 The rare ones are the reason to run many seeds. `shared-tag`, for example, needs a client that gives up on a
 write after one replica has it, and then begins another write that does not see that replica.
@@ -305,7 +306,7 @@ second on one core of a cloud VM (`go test -bench . ./sim`).
 The same seed gives the same hash on amd64, arm64 and 32-bit x86; CI checks all
 three.
 
-Still to come: simulated connections and files for real Go programs, and the viewer.
+Still to come: harnesses for two larger projects, and the viewer.
 
 ## Running real Go programs
 
@@ -343,8 +344,39 @@ needed for it: the timeouts are enough.
 Goroutines on wasm only take turns where they block. The engine finds races between timers, messages, timeouts
 and crashes, and leaves data races to `go test -race`.
 
-Programs talk to the harness through the small package [`guest`](guest/guest.go). Simulated connections and files for
-them are next.
+### Connections and files
+
+A program for the simulator is a normal program with another dialer and listener. This server runs
+as a node, and any client from `net/http` can talk to it from another one:
+
+```go
+l, err := guest.Listen("tcp", ":80")                      // a net.Listener
+err = http.Serve(l, handler)
+
+client := http.Client{Transport: &http.Transport{DialContext: guest.DialContext}}
+resp, err := client.Get("http://server/kv/x")             // "server" is the name of a node
+```
+
+- [`sim/tcp`](sim/tcp/doc.go) makes reliable streams out of a network that loses, repeats and reorders packets: handshake,
+  acknowledgements, windows, retransmission, half-closed connections, keep-alive and resets. A crashed peer does not
+  say goodbye, a restarted one answers with a reset, and a partition is a connection that hangs.
+- `guest.Conn` passes the conformance suite of the Go project (`golang.org/x/net/nettest`).
+- Package `os` works on the [simulated disk](sim/disk) of the node: `os.OpenFile`, `Write`, `Sync`, `Rename`, `ReadDir` need no
+  change at all. What was not synced can be lost or torn when the power fails. All files are in one folder.
+- `guest.Begin` records what a client does, so that the answers are checked for linearizability, and `guest.Buggify`
+  offers rare paths to the fault plan.
+
+[`targets/httpkv`](targets/httpkv/target.go) puts that together: [a key-value store](guests/httpkv/kv/store.go) with an HTTP interface and a
+write-ahead log with group commit, and three clients that retry. Four real Go programs run in every seed, while the
+server is killed or loses power about three times in three seconds. The correct server passes. This one trusts the log that it finds after a restart, although
+the process before it died before the sync, so that the next power failure takes back what was already answered:
+
+```
+$ dst sweep httpkv -bug trust-cache -stop-after 1
+seed 62: FAIL linearizability at 1.614563998s: key-value store "x" is not linearizable: no order explains #20 c3 [1.605235993s, 1.614563998s] read(x) = nothing
+```
+
+One seed takes between a third and a whole second of processor time.
 
 ## License
 

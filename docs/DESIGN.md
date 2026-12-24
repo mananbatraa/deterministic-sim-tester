@@ -168,6 +168,26 @@ remembers every state a file ever had, and checks each crash against it.
 Not modelled: subdirectories, hard links, open handles, read latency, and
 sectors that a failing write destroys.
 
+### Reliable streams (`sim/tcp`)
+
+`sim/net` moves single packets. Real programs expect TCP, and the interesting failures are those that TCP does not hide: a
+connection that hangs in a partition, a reset after a restart, a request that was carried out although its answer was lost.
+So `tcp.Stack` is a small TCP implementation on top of `Context.Send`, for guests and for native nodes alike.
+
+| Part | How |
+|---|---|
+| Interface | calls (`Dial`, `Listen`, `Write`, `Consumed`, `CloseWrite`, `Close`) and events (`Opened`, `Accepted`, `Received`, `Ended`, `Writable`, `Failed`). The node passes messages and timers on |
+| Identity | both sides draw a random number for each connection. A packet with another number belongs to an older connection and gets a reset, so nothing depends on ports that are used again |
+| Loss | cumulative acknowledgements, retransmission with doubling times, fast retransmission after three copies, reassembly of overlapping segments |
+| Flow control | a window per direction; a sender without room asks for it from time to time |
+| End | half-closed connections; a closed one lingers to confirm the end once more; unread data turns a close into a reset, as on Linux |
+| Silence | keep-alive probes, and a timeout after which a connection fails |
+| Crash | the memory of the node is gone, so the next packet of the peer gets a reset. A process that merely ends closes its connections |
+| Itself | packets of a node to itself do not use the network, but take 20 µs. Without that a program that talks to itself could stay in one instant forever |
+
+There is no congestion control. The tests send random streams through bad networks and compare every byte, and play the other side
+by hand, packet by packet, for what happens in rare cases.
+
 ### Simulated clocks (`sim/clock`)
 
 Every node has a monotonic clock (`Now`, timers) and a wall clock (`Wall`). Both
@@ -204,6 +224,7 @@ flip bits on a disk. `Plan.Apply` checks the plan and schedules it.
 | Independence | one random stream per kind, so switching a kind off leaves the others alone |
 | `MaxDown` | at most so many nodes crashed, killed or paused at once; the kinds share this limit, which is the one exception to independence |
 | Silent damage | kinds that destroy durable data without an error (lost syncs, corruption, bit flips) must be asked for, and hit the same `MaxDamaged` nodes for the whole run: no protocol survives them on every copy |
+| `Aftershocks` | the probability that a crash or kill is followed by a crash of the same nodes soon after they are back. A program that recovers wrongly often shows it only then, and independent crashes almost never come so close together. It has a stream of its own, so it adds faults and changes none |
 | Clients | never fail themselves, but end up on either side of a partition or see both |
 
 The plan does not come from a stream of the run but from the seed directly, so
@@ -362,9 +383,26 @@ sequenceDiagram
 | `random_get` | the node's random stream. The runtime takes the seeds of maps, `select` and `math/rand` from it |
 | stdout, stderr | a log event per line |
 | Arguments, environment | `wasm.Config` |
-| Files | there are none: opening one fails with "no such file". Creating one, and every other function of WASI, ends the run with a message instead of pretending |
-| Host calls | functions by name, defined by the harness (`Config.Calls`): `dst.call` and `dst.take` |
-| Inbox | descriptor 3, a stream of frames that `Guest.Post` appends to. As it is non-blocking, the runtime itself waits for "T or a frame" |
+| Files | the disk of the node, as the folder `Config.Dir`; see below. Without it, opening a file fails with "no such file". Any change that cannot be simulated, and every other function of WASI, ends the run with a message instead of pretending |
+| Host calls | functions by name, defined by the harness (`Config.Calls`) and by extensions: `dst.call` and `dst.take`. `dst.fail` and `dst.buggify` always exist |
+| Inbox | descriptor 3, a stream of frames that `Guest.Post` and `PostOn` append to. A frame has a length, a channel (the harness or connections) and a body. As it is non-blocking, the runtime itself waits for "T or a frame" |
+
+**Files.** The Go runtime for wasip1 already turns package `os` into calls of WASI, so programs need no change: `wasm` answers these calls from
+`sim.Disk`. The disk is one flat folder, which the program sees as `Config.Dir`. An open file follows when it is
+renamed, and lives on in memory when it is removed or replaced, as on Unix. Everything works on the page cache and takes no time,
+apart from `Sync`, on a file or on the folder. That is a system call for a program with a single thread, so **all
+goroutines wait until the disk is done**, while messages queue up. A real server would go on in its other threads; races
+between a sync and other work of the same process are therefore not found. A random sequence of operations gives the same results as on the real file system of the
+machine that runs the test.
+
+**Extensions.** A `wasm.Extension` adds host calls to a program and sees the messages and timers of its node first. Package
+`wasm/bridge` has two. `Connections` runs a `tcp.Stack` for the program and turns its events into frames; package `guest` makes `net.Listener` and
+`net.Conn` of them, with deadlines. The stack is part of the operating system and not of the program: when a program ends, what it has written is
+still sent. `Workload` lets a program be a client, whose operations go into a `history.Recorder` and are asked of the `target.Gate`, so that the
+shrinker can leave them out.
+
+One goroutine of package `guest` reads the inbox for all others. It waits there forever, so the Go runtime cannot tell that all others are blocked:
+in a program that uses connections, a deadlock has to be found by a check for progress (`Recorder.Answered`).
 
 **How a program ends.**
 
@@ -419,9 +457,13 @@ programs that were built before.
 | `targets/register` | A server with named registers and its clients, checked for linearizability, with four planted server bugs and one mistake of the test harness |
 | `shrink` | Delta debugging (ddmin) over faults, places, rare paths and operations, weaker effects and shorter times; every candidate is a full deterministic run |
 | `wasm` | Runs a Go program as a node: wazero host with virtual time, seeded randomness, budgets, host calls and an inbox |
-| `guest` | Linked into programs that talk to the harness: `Call`, `Recv`, `Failf`; to come: `net.Listener`, `net.Conn` and files |
+| `wasm/bridge` | Extensions of `wasm`: connections for programs, and programs as clients whose operations are recorded |
+| `sim/tcp` | Reliable streams over the simulated network, for guests and native nodes |
+| `guest` | Linked into programs that run as nodes: `Listen`, `Dial`, `Conn`; `Begin` and `Pause` for clients; `Failf`, `Buggify`, `Call`, `Recv` |
+| `internal/wire` | The names and the encoding that `guest` and `wasm/bridge` share |
 | `guests` | Builds, compiles and caches the programs in its folders |
 | `guests/pool`, `targets/pool` | An ordinary Go program with goroutines that share a pool of connections, with five planted bugs, and its harness |
+| `guests/httpkv`, `targets/httpkv` | A key-value server with `net/http` and a write-ahead log, and its clients, each a program of its own, with seven planted bugs |
 | `targets/abd` | Quorum register without a leader, with five planted bugs, checked for linearizability |
 | `targets/election` | Leader election by terms and votes, with four planted bugs, checked by invariants |
 | `targets/lease` | Lock service with leases, and storage with fencing tokens, with four planted bugs |
