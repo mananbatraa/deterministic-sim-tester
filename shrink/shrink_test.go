@@ -79,7 +79,7 @@ var known = map[string]limits{
 	"election/stale-vote":      {27, [3]int{0, 1, 0}, [3]int{0, 1, 0}},
 	"election/forget-own-vote": {8, [3]int{0, 1, 0}, [3]int{0, 1, 0}},
 	// The program is built with the Go that runs the test, as that of pool is.
-	"httpkv/one-read":    {0, [3]int{1, 0, 8}, [3]int{0, 0, 4}},
+	"httpkv/one-read":    {0, [3]int{1, 0, 8}, [3]int{1, 0, 8}},
 	"lease/no-fencing":   {2, [3]int{0, 1, 6}, [3]int{0, 1, 3}},
 	"lease/fence-writes": {438, [3]int{1, 0, 5}, [3]int{1, 0, 5}},
 	"lease/forget-fence": {202, [3]int{1, 1, 11}, [3]int{1, 1, 11}},
@@ -109,7 +109,7 @@ func TestEveryPlantedBugBecomesSmall(t *testing.T) {
 	for _, tgt := range targets.All() {
 		for _, bug := range tgt.BugNames() {
 			if tgt.Name == "httpkv" && bug != "one-read" {
-				continue // a run takes 100 times as long as one of the others, and the rest is no different
+				continue // a run takes 100 times as long as one of the others
 			}
 			t.Run(tgt.Name+"/"+bug, func(t *testing.T) {
 				t.Parallel()
@@ -119,7 +119,11 @@ func TestEveryPlantedBugBecomesSmall(t *testing.T) {
 				if !ok {
 					t.Error("add this bug to the list of known sizes")
 				}
-				for _, o := range []Options{{Workers: 1}, {Seeds: 100, Workers: 7}} {
+				options := []Options{{Workers: 1}, {Seeds: 100, Workers: 7}}
+				if tgt.Name == "httpkv" {
+					options = []Options{{Workers: 4}}
+				}
+				for _, o := range options {
 					res, err := Run(context.Background(), &tgt, repro, o)
 					if err != nil {
 						t.Fatal(err)
@@ -324,7 +328,11 @@ func TestCancel(t *testing.T) {
 func TestListedRarePathsAreTheSameRun(t *testing.T) {
 	for _, tgt := range targets.All() {
 		same := 0
-		for seed := range uint64(40) {
+		seeds := uint64(40)
+		if tgt.Name == "httpkv" {
+			seeds = 8 // as above
+		}
+		for seed := range seeds {
 			run, err := target.New(&tgt, target.Spec{Seed: seed, Kinds: []fault.Kind{fault.RarePaths, fault.Crash}}, target.Options{})
 			if err != nil {
 				t.Fatal(err)

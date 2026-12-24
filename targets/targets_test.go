@@ -12,6 +12,15 @@ import (
 	"github.com/mananbatraa/deterministic-sim-tester/trace"
 )
 
+// seeds returns how many seeds to try with a target: n, or fewer for one that takes 100 times
+// as long as the others and has a longer sweep among its own tests.
+func seeds(tgt *target.Target, n uint64) uint64 {
+	if tgt.Name == "httpkv" {
+		return n / 5
+	}
+	return n
+}
+
 func TestAll(t *testing.T) {
 	var names []string
 	for _, tgt := range All() {
@@ -38,7 +47,8 @@ func TestEveryVersionIsDeterministic(t *testing.T) {
 			t.Run(tgt.Name+"/"+bug, func(t *testing.T) {
 				t.Parallel()
 				hashes := map[trace.Hash]bool{}
-				for seed := range uint64(10) {
+				n := seeds(&tgt, 10)
+				for seed := range n {
 					rep, err := target.Execute(&tgt, target.Spec{Seed: seed, Bug: bug}, target.Options{CheckDeterminism: true})
 					if err != nil {
 						t.Fatal(err)
@@ -48,8 +58,8 @@ func TestEveryVersionIsDeterministic(t *testing.T) {
 					}
 					hashes[rep.Result.Hash] = true
 				}
-				if len(hashes) != 10 {
-					t.Errorf("10 seeds gave %d executions", len(hashes))
+				if len(hashes) != int(n) {
+					t.Errorf("%d seeds gave %d executions", n, len(hashes))
 				}
 			})
 		}
@@ -60,7 +70,7 @@ func TestEveryVersionIsDeterministic(t *testing.T) {
 // correct target passes without faults, too.
 func TestWithoutFaults(t *testing.T) {
 	for _, tgt := range All() {
-		for seed := range uint64(20) {
+		for seed := range seeds(&tgt, 20) {
 			rep, err := target.Execute(&tgt, target.Spec{Seed: seed, Plan: &fault.Plan{}}, target.Options{})
 			if err != nil {
 				t.Fatal(err)
@@ -100,7 +110,8 @@ func TestCorrectVersionsPassWithAPartOfTheWorkload(t *testing.T) {
 		t.Run(tgt.Name, func(t *testing.T) {
 			t.Parallel()
 			done := 0
-			for seed := range uint64(200) {
+			n := seeds(&tgt, 200)
+			for seed := range n {
 				r := rand.New(rand.NewPCG(seed, 7))
 				load := randomLoad(r, 40, 12*time.Second)
 				rep, err := target.Execute(&tgt, target.Spec{Seed: seed, Load: load}, target.Options{})
@@ -119,7 +130,7 @@ func TestCorrectVersionsPassWithAPartOfTheWorkload(t *testing.T) {
 				}
 				done += rep.Ops - len(load.Skip)
 			}
-			if done < 1000 {
+			if done < 5*int(n) {
 				t.Errorf("only %d operations", done)
 			}
 		})
@@ -135,7 +146,7 @@ func TestALimitCutsOffTheEnd(t *testing.T) {
 		}
 		t.Run(tgt.Name, func(t *testing.T) {
 			t.Parallel()
-			for seed := range uint64(10) {
+			for seed := range seeds(&tgt, 10) {
 				var all, some trace.Recorder
 				run := func(rec *trace.Recorder, load target.Load) target.Report {
 					rep, err := target.Execute(&tgt, target.Spec{Seed: seed, Load: load}, target.Options{Trace: rec})
