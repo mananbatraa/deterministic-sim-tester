@@ -7,7 +7,9 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	mrand "math/rand/v2"
 	"os"
@@ -15,6 +17,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -181,7 +184,25 @@ var programs = map[string]func(){
 		fmt.Println(err != nil)
 		fmt.Println(os.NewFile(9, "nine").Close())
 	},
-	"create":      func() { _, err := os.Create("x"); fmt.Println("still here", err) },
+	"create":       func() { _, err := os.Create("x"); fmt.Println("still here", err) },
+	"create-below": func() { _, err := os.Create("/data/sub/x"); fmt.Println("still here", err) },
+	"mkdir":        func() { fmt.Println("still here", os.MkdirAll("/data/sub/deeper", 0o700)) },
+	"rename-out": func() {
+		check("write", os.WriteFile("/data/x", nil, 0o600))
+		fmt.Println("still here", os.Rename("/data/x", "/x"))
+	},
+	"write-file": func() {
+		f, err := os.Create("/data/x")
+		check("open", err)
+		_, err = f.WriteString("text")
+		check("write", err)
+		check("sync", f.Sync())
+		_, err = os.ReadFile("/data/x")
+		check("read", err)
+	},
+	"sync":        syncs,
+	"durable":     durable,
+	"paths":       paths,
 	"unsupported": func() { fdAdvise(0, 0, 0, 0); fmt.Println("still here") },
 	"badpointers": func() {
 		var n uint32
@@ -207,10 +228,7 @@ var programs = map[string]func(){
 			}
 		}()
 		for {
-			frame, err := guest.Recv()
-			if err != nil {
-				panic(err)
-			}
+			frame := guest.Recv()
 			fmt.Printf("got %q at %v\n", frame, time.Since(start))
 			if string(frame) == "quit" {
 				return
@@ -218,14 +236,12 @@ var programs = map[string]func(){
 		}
 	},
 	"recv": func() {
-		frame, err := guest.Recv()
-		fmt.Printf("%q %v\n", frame, err)
+		fmt.Printf("%q\n", guest.Recv())
 	},
 	"busy": func() { // is not waiting when frames arrive
 		time.Sleep(time.Second)
 		for range 3 {
-			frame, err := guest.Recv()
-			fmt.Printf("%q %v\n", frame, err)
+			fmt.Printf("%q\n", guest.Recv())
 		}
 	},
 	"calls": func() {
@@ -270,6 +286,134 @@ var programs = map[string]func(){
 }
 
 var sink int
+
+// check prints what is wrong, without the path, and ends the program.
+func check(what string, err error) {
+	if err == nil {
+		return
+	}
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		err = pathErr.Err
+	}
+	fmt.Printf("%s: %v\n", what, err)
+	os.Exit(1)
+}
+
+func syncs() {
+	start := time.Now()
+	f, err := os.Create("/data/x")
+	check("create", err)
+	_, err = f.WriteString("text")
+	check("write", err)
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		fmt.Println("tick at", time.Since(start))
+	}()
+	runtime.Gosched() // it sleeps now
+	err = f.Sync()
+	fmt.Println("synced after", time.Since(start), err)
+	time.Sleep(0)
+	runtime.Gosched()
+	d, err := os.Open("/data")
+	check("open", err)
+	err = d.Sync()
+	fmt.Println("directory after", time.Since(start), err)
+}
+
+// durable appends twice to a file, and syncs only the first time.
+func durable() {
+	const name = "/data/log"
+	old, err := os.ReadFile(name)
+	if !errors.Is(err, fs.ErrNotExist) {
+		check("read", err)
+	}
+	fmt.Printf("found %q\n", old)
+	f, err := os.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	check("open", err)
+	_, err = f.WriteString("synced.")
+	check("write", err)
+	check("sync", f.Sync())
+	d, err := os.Open("/data")
+	check("open", err)
+	check("sync", d.Sync())
+	_, err = f.WriteString("not synced.")
+	check("write", err)
+	time.Sleep(time.Hour)
+}
+
+func paths() {
+	dir := os.Args[2]
+	list := func(name string) string {
+		entries, err := os.ReadDir(name)
+		check("list "+name, err)
+		return fmt.Sprint(entries)
+	}
+	fmt.Println("mkdir", os.MkdirAll(dir, 0o700))
+	for _, d := range []string{"/", "/var", dir} {
+		fmt.Println(d, list(d))
+	}
+	f, err := os.CreateTemp(dir, "x-*")
+	check("temp", err)
+	fmt.Println("temp", strings.HasPrefix(f.Name(), dir+"/x-"))
+	_, err = f.WriteString("hello")
+	fmt.Println("write", err)
+	b, err := os.ReadFile(f.Name())
+	fmt.Println("read", string(b), err)
+	check("chdir", os.Chdir(dir))
+	b, err = os.ReadFile("./../data/" + f.Name()[len(dir)+1:])
+	fmt.Println("relative", string(b), err)
+	for i := range 299 { // more than fits into one call
+		check("write", os.WriteFile(fmt.Sprintf("a-file-with-a-long-name-%d", i), nil, 0o600))
+	}
+	entries, err := os.ReadDir(".")
+	check("list", err)
+	seen := map[string]bool{}
+	for _, e := range entries {
+		seen[e.Name()] = true
+	}
+	fmt.Println("many", len(entries), len(seen) == len(entries))
+	say := func(what string, err error) {
+		for _, k := range []error{fs.ErrNotExist, syscall.EISDIR, syscall.ENOTDIR, syscall.EMFILE} {
+			if errors.Is(err, k) {
+				err = k
+			}
+		}
+		fmt.Printf("%s: %v\n", what, strings.ToLower(err.Error()))
+	}
+	_, err = os.ReadFile(dir + "2")
+	say("data2", err)
+	_, err = os.ReadFile(dir + "/sub/x")
+	say("sub", err)
+	_, err = os.OpenFile(dir, os.O_RDWR, 0)
+	say("dir as file", err)
+	_, err = os.ReadDir(f.Name())
+	say("file as dir", err)
+	fmt.Println("remove dir:", os.Remove(dir) != nil)
+	fmt.Println("rename dir:", os.Rename(dir, dir+"/x") != nil)
+	fmt.Println("rename onto dir:", os.Rename(f.Name(), dir) != nil)
+	for _, d := range []string{"/", "/var"} {
+		st, err := os.Stat(d)
+		check("stat", err)
+		fmt.Println("stat", d, st.IsDir())
+	}
+	parent, err := os.Open("/var")
+	check("open", err)
+	fmt.Println("sync parent", parent.Sync())
+	check("close", parent.Close())
+	open := []*os.File{f}
+	for {
+		f, err := os.Open(f.Name())
+		if err != nil {
+			fmt.Printf("too many: %v after %d\n", strings.ToLower(syscall.EMFILE.Error()), len(open))
+			break
+		}
+		open = append(open, f)
+	}
+	check("close", open[500].Close())
+	_, err = os.Open(f.Name())
+	fmt.Println("again", err)
+}
 
 func deep(n int) int { return deep(n+1) + n }
 

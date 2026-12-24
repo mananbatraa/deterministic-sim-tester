@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"math"
 	"math/bits"
+	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,6 +49,32 @@ const (
 // text of an error, which must not differ between equal runs.
 type Call func(ctx sim.Context, g *Guest, req []byte) ([]byte, error)
 
+// Extension offers something to the program of a node, such as connections. There is a
+// new one for every run of the program. Its methods run in callbacks of the node.
+type Extension interface {
+	// Calls returns more host calls, which must not depend on the state.
+	Calls() map[string]Call
+	// Receive handles a message, or reports false if it is not for the extension.
+	Receive(ctx sim.Context, g *Guest, from sim.NodeID, msg sim.Message) bool
+	// Timer handles a timer that the extension has set, or reports false if it is not
+	// one of those.
+	Timer(ctx sim.Context, g *Guest, id sim.TimerID) bool
+	// Exited is called when the program has ended by itself. The node goes on without
+	// it, and so does the extension.
+	Exited(ctx sim.Context)
+}
+
+// Channel says who in the program a frame of the inbox is for.
+type Channel byte
+
+// Channels.
+const (
+	// Harness is for frames of [Guest.Post].
+	Harness Channel = iota
+	// Connections is for package bridge.
+	Connections
+)
+
 // Config describes the program that runs on a node.
 type Config struct {
 	// Module is the program.
@@ -56,8 +85,16 @@ type Config struct {
 	Env []string
 	// Calls are the host calls that the program may use, by name.
 	Calls map[string]Call
-	// Receive handles the messages that other nodes send to this one, usually by
-	// passing them on with [Guest.Post]. Without it, a message fails the run.
+	// Dir is the path of the directory in which the program finds the files of the
+	// node's disk, such as "/data". The program uses them with package os, and the run
+	// needs Config.Disk of package sim. Empty means that there are no files.
+	Dir string
+	// Extensions make parts of the harness that have state of their own in every run of
+	// the program, such as connections. Each function is called at every boot.
+	Extensions []func() Extension
+	// Receive handles the messages that other nodes send to this one and that no
+	// extension takes, usually by passing them on with [Guest.Post]. Without it, such a
+	// message fails the run.
 	Receive func(ctx sim.Context, g *Guest, from sim.NodeID, msg sim.Message)
 	// MaxCalls is how many host calls the program may make without going to sleep.
 	// A program that needs more is taken to spin, which fails the run
@@ -82,6 +119,12 @@ func New(cfg Config) (sim.Factory, error) {
 			return nil, fmt.Errorf("wasm: the argument or variable %q contains a zero byte", s)
 		}
 	}
+	if cfg.Dir != "" && (!path.IsAbs(cfg.Dir) || path.Clean(cfg.Dir) != cfg.Dir) {
+		return nil, fmt.Errorf("wasm: Config.Dir is %q, which is not a clean absolute path", cfg.Dir)
+	}
+	if err := checkCalls(&cfg); err != nil {
+		return nil, err
+	}
 	if len(cfg.Args) == 0 {
 		cfg.Args = []string{"guest"}
 	}
@@ -91,7 +134,29 @@ func New(cfg Config) (sim.Factory, error) {
 	if cfg.Timeout == 0 {
 		cfg.Timeout = DefaultTimeout
 	}
-	return func(sim.NodeID) sim.Node { return &Guest{cfg: cfg} }, nil
+	return func(sim.NodeID) sim.Node {
+		g := &Guest{cfg: cfg}
+		for _, extension := range cfg.Extensions {
+			g.ext = append(g.ext, extension())
+		}
+		return g
+	}, nil
+}
+
+// checkCalls makes sure that no two host calls have the same name.
+func checkCalls(cfg *Config) error {
+	names := []string{callFail}
+	names = slices.AppendSeq(names, maps.Keys(cfg.Calls)) //dst:allow sorted below
+	for _, extension := range cfg.Extensions {
+		names = slices.AppendSeq(names, maps.Keys(extension().Calls())) //dst:allow sorted below
+	}
+	slices.Sort(names)
+	for i := range names[1:] {
+		if names[i] == names[i+1] {
+			return fmt.Errorf("wasm: the host call %q is defined twice", names[i])
+		}
+	}
+	return nil
 }
 
 // Guest is one run of a program, from the boot of its node to its end or to the
@@ -121,6 +186,9 @@ type Guest struct {
 	burst  uint64 // host calls since the program last slept
 	digest digest
 
+	ext   []Extension
+	files []*openFile // by descriptor, from fdFirstFile on; nil if closed
+
 	inbox  []byte
 	answer []byte    // of the last host call
 	lines  [2][]byte // unfinished lines of stdout and stderr
@@ -141,10 +209,13 @@ var (
 type parked struct {
 	until time.Duration // on the monotonic clock of the node; never if there is no limit
 	inbox bool          // wakes up when something arrives
+	disk  bool          // waits for a sync, and for nothing else
 }
 
 func (p parked) String() string {
 	switch {
+	case p.disk:
+		return "waits for the disk"
 	case p.until == never:
 		return "waits for a message"
 	case p.inbox:
@@ -167,8 +238,13 @@ func (g *Guest) Start(ctx sim.Context) {
 	g.resume(ctx)
 }
 
-// Receive hands a message to Config.Receive.
+// Receive hands a message to the extensions, and then to Config.Receive.
 func (g *Guest) Receive(ctx sim.Context, from sim.NodeID, msg sim.Message) {
+	for _, e := range g.ext {
+		if e.Receive(ctx, g, from, msg) {
+			return
+		}
+	}
 	if g.cfg.Receive == nil {
 		ctx.Failf("the program got a %T from %v, but its Config has no Receive", msg, from)
 		return
@@ -176,23 +252,35 @@ func (g *Guest) Receive(ctx sim.Context, from sim.NodeID, msg sim.Message) {
 	g.cfg.Receive(ctx, g, from, msg)
 }
 
-// Timer wakes the program.
+// Timer wakes the program or tells the extension that has set the timer.
 func (g *Guest) Timer(ctx sim.Context, id sim.TimerID, _ string) {
 	if id == g.timer {
 		g.timer = 0
 		g.resume(ctx)
+		return
+	}
+	for _, e := range g.ext {
+		if e.Timer(ctx, g, id) {
+			return
+		}
 	}
 }
 
-// Post puts a frame into the inbox of the program, and wakes the program if it waits for
-// that. ctx must be the context of a callback of the node. A program that has ended
-// gets nothing.
-func (g *Guest) Post(ctx sim.Context, frame []byte) {
-	if g.ended || g.closing {
+// Post puts a frame into the inbox of the program, where guest.Recv finds it, and wakes
+// the program if it waits for that. ctx must be the context of a callback of the node. A
+// program that has ended gets nothing.
+func (g *Guest) Post(ctx sim.Context, frame []byte) { g.PostOn(ctx, Harness, frame) }
+
+// PostOn puts frames for another part of the program into the inbox. It is for
+// extensions. The program sees all of the frames when it wakes up.
+func (g *Guest) PostOn(ctx sim.Context, ch Channel, frames ...[]byte) {
+	if g.ended || g.closing || len(frames) == 0 {
 		return
 	}
-	g.inbox = binary.LittleEndian.AppendUint32(g.inbox, uint32(len(frame)))
-	g.inbox = append(g.inbox, frame...)
+	for _, frame := range frames {
+		g.inbox = binary.LittleEndian.AppendUint32(g.inbox, uint32(len(frame)))
+		g.inbox = append(append(g.inbox, byte(ch)), frame...)
+	}
 	if !g.parked.inbox {
 		return // it has control, or sleeps; it will see the frame when it looks
 	}
@@ -232,6 +320,9 @@ func (g *Guest) resume(ctx sim.Context) {
 		g.ended = true
 		g.cancel()
 		g.finish() // without effect if the node has crashed
+		for i := 0; i < len(g.ext) && g.exited && !g.closing; i++ {
+			g.ext[i].Exited(ctx)
+		}
 	}
 	g.ctx = nil
 }

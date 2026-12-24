@@ -13,9 +13,11 @@
 //   - Randomness. random_get draws from the node's stream. The Go runtime also
 //     seeds the order of maps, the choices of select and math/rand from it.
 //   - Output. Every line that is printed becomes a log event of the trace.
+//   - Files. Package os works on the simulated disk of the node (see [Config.Dir]). A
+//     sync takes as long as the disk needs, and a crash loses what was not synced.
 //   - Everything else has to go through a host call that the harness offers (see
-//     [Config.Calls]), or it ends the run with a clear message. There are no files, no
-//     environment and no sockets of the real machine.
+//     [Config.Calls] and [Extension]), or it ends the run with a clear message. Nothing of
+//     the real machine is visible.
 //
 // Go on wasm has a single thread and no preemption, so the same input leads to the
 // same schedule. It also means that goroutines only take turns where they block:
@@ -35,8 +37,8 @@
 //	call(name, nameLen, req, reqLen uint32) int64  // length of the answer; ^length if it is an error
 //	take(ptr uint32)                               // copies the answer of the last call
 //
-// File descriptor 3 is the inbox: a stream of frames, each with its length in
-// front (32 bits, little endian). It does not block, so that the Go runtime
+// File descriptor 3 is the inbox: a stream of frames, each with its length (32 bits,
+// little endian) and its [Channel] (one byte) in front. It does not block, so that the Go runtime
 // includes it in poll_oneoff. That is what makes "sleep until T or until
 // something arrives" work without any change to the runtime.
 package wasm

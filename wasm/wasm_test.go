@@ -264,7 +264,7 @@ func TestFailures(t *testing.T) {
 		{[]string{"stack"}, sim.FailPanic, "stack overflow", "", 0}, // found by Go, or first by the interpreter
 		{[]string{"trap"}, sim.FailPanic, "", "", 0},
 		{[]string{"unsupported"}, sim.FailMisuse, "fd_advise, which is not simulated", "", 0},
-		{[]string{"create"}, sim.FailMisuse, "path_open to create a file", "", 0},
+		{[]string{"create"}, sim.FailMisuse, "wants to create /x, but it has no files", "", 0},
 		{[]string{"assert"}, sim.FailAssertion, "1 is not 2", "", time.Second},
 	} {
 		t.Run(tt.args[0], func(t *testing.T) {
@@ -367,7 +367,7 @@ func TestFramesWaitForAProgramThatIsBusy(t *testing.T) {
 	post(w, 200*time.Millisecond, "b")
 	post(w, 2*time.Second, "c")
 	mustEnd(t, w, 2*time.Second)
-	wantLines(t, w.output(), `"a" <nil>`, `"b" <nil>`, `"c" <nil>`)
+	wantLines(t, w.output(), `"a"`, `"b"`, `"c"`)
 	wantLines(t, w.bursts(), "sleeps until 1s", "waits for a message", "exited with code 0")
 }
 
@@ -398,7 +398,7 @@ func TestWaitingForAMessageIsNoDeadlock(t *testing.T) {
 	}
 	post(w, time.Second, "at last")
 	mustEnd(t, w, time.Second)
-	wantLines(t, w.output(), `"at last" <nil>`)
+	wantLines(t, w.output(), `"at last"`)
 }
 
 func TestMessagesBetweenGuests(t *testing.T) {
@@ -408,7 +408,7 @@ func TestMessagesBetweenGuests(t *testing.T) {
 	w := start(t, sim.Config{Network: sim.UniformLatency(5*time.Millisecond, 5*time.Millisecond)}, cfg, "recv")
 	w.AddNode("sender", func(sim.NodeID) sim.Node { return &sender{to: w.id} })
 	mustEnd(t, w, 5*time.Millisecond)
-	wantLines(t, w.output(), `"n1: hi" <nil>`)
+	wantLines(t, w.output(), `"n1: hi"`)
 }
 
 func TestAMessageWithoutReceiveFails(t *testing.T) {

@@ -44,29 +44,82 @@ func Failf(format string, args ...any) {
 	_, _ = Call("dst.fail", fmt.Appendf(nil, format, args...))
 }
 
+// Channels of the inbox, as in package wasm.
+const (
+	channelHarness = iota
+	channelConnections
+)
+
+// inbox distributes the frames that come from outside.
 var inbox struct {
-	sync.Mutex
-	r *bufio.Reader
+	start  sync.Once
+	mu     sync.Mutex
+	frames [][]byte      // for Recv
+	more   chan struct{} // has a value if there may be frames
+}
+
+// receiving starts the goroutine that reads the inbox. From then on the Go runtime does not
+// notice any more if all other goroutines are blocked for good.
+func receiving() {
+	inbox.start.Do(func() {
+		inbox.more = make(chan struct{}, 1)
+		go func() {
+			// The descriptor does not block, so the runtime waits for it together with the
+			// timers.
+			r := bufio.NewReader(os.NewFile(3, "inbox"))
+			for {
+				channel, frame, err := readFrame(r)
+				if err != nil {
+					panic(fmt.Errorf("guest: the inbox is broken: %w", err))
+				}
+				if channel == channelConnections {
+					connectionFrame(frame)
+					continue
+				}
+				inbox.mu.Lock()
+				inbox.frames = append(inbox.frames, frame)
+				inbox.mu.Unlock()
+				wake()
+			}
+		}()
+	})
+}
+
+func wake() {
+	select {
+	case inbox.more <- struct{}{}:
+	default:
+	}
+}
+
+func readFrame(r io.Reader) (channel byte, frame []byte, err error) {
+	var head [5]byte
+	if _, err := io.ReadFull(r, head[:]); err != nil {
+		return 0, nil, err
+	}
+	frame = make([]byte, binary.LittleEndian.Uint32(head[:]))
+	_, err = io.ReadFull(r, frame)
+	return head[4], frame, err
 }
 
 // Recv waits for the next frame that the harness sends (Guest.Post of package wasm).
 // Other goroutines continue meanwhile. Frames arrive in order, and each goes to one
 // caller.
-func Recv() ([]byte, error) {
-	inbox.Lock()
-	defer inbox.Unlock()
-	if inbox.r == nil {
-		// The descriptor does not block, so the runtime waits for it together with the
-		// timers.
-		inbox.r = bufio.NewReader(os.NewFile(3, "inbox"))
+func Recv() []byte {
+	receiving()
+	for {
+		inbox.mu.Lock()
+		if len(inbox.frames) > 0 {
+			frame := inbox.frames[0]
+			inbox.frames = inbox.frames[1:]
+			left := len(inbox.frames)
+			inbox.mu.Unlock()
+			if left > 0 {
+				wake() // somebody else
+			}
+			return frame
+		}
+		inbox.mu.Unlock()
+		<-inbox.more
 	}
-	var head [4]byte
-	if _, err := io.ReadFull(inbox.r, head[:]); err != nil {
-		return nil, fmt.Errorf("guest: receive: %w", err)
-	}
-	frame := make([]byte, binary.LittleEndian.Uint32(head[:]))
-	if _, err := io.ReadFull(inbox.r, frame); err != nil {
-		return nil, fmt.Errorf("guest: receive: %w", err)
-	}
-	return frame, nil
 }
