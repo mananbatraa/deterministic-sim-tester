@@ -11,6 +11,7 @@ import (
 	"github.com/mananbatraa/deterministic-sim-tester/targets/election"
 	"github.com/mananbatraa/deterministic-sim-tester/targets/lease"
 	"github.com/mananbatraa/deterministic-sim-tester/targets/pingpong"
+	"github.com/mananbatraa/deterministic-sim-tester/targets/pool"
 	"github.com/mananbatraa/deterministic-sim-tester/targets/register"
 	"github.com/mananbatraa/deterministic-sim-tester/targets/wal"
 )
@@ -18,7 +19,7 @@ import (
 // All returns every target, sorted by name.
 func All() []target.Target {
 	return []target.Target{
-		abd.Target(), election.Target(), lease.Target(), pingpong.Target(), register.Target(), wal.Target(),
+		abd.Target(), election.Target(), lease.Target(), pingpong.Target(), pool.Target(), register.Target(), wal.Target(),
 	}
 }
 

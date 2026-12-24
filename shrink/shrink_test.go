@@ -25,7 +25,7 @@ import (
 func firstFailure(t *testing.T, tgt *target.Target, bug string) target.Repro {
 	t.Helper()
 	o := sweep.Options{Spec: target.Spec{Bug: bug}, Seeds: 1000, StopAfter: 1}
-	if k, ok := known[tgt.Name+"/"+bug]; ok {
+	if k, ok := known[tgt.Name+"/"+bug]; ok && tgt.Name != "pool" { // whose seeds depend on the version of Go
 		o.Spec.Seed, o.Seeds = k.seed, 1
 	}
 	var r target.Repro
@@ -69,19 +69,27 @@ type limits struct {
 // These are what the shrinker reaches today. A change that makes a number larger
 // needs a good reason.
 var known = map[string]limits{
-	"abd/no-write-back":           {2, [3]int{0, 0, 38}, [3]int{0, 0, 5}},
-	"abd/small-quorum":            {0, [3]int{0, 0, 7}, [3]int{0, 0, 2}},
-	"abd/wall-clock":              {0, [3]int{0, 0, 5}, [3]int{0, 0, 4}},
-	"abd/ack-before-store":        {11, [3]int{1, 0, 4}, [3]int{1, 0, 4}},
-	"abd/shared-tag":              {309, [3]int{8, 0, 51}, [3]int{8, 0, 51}},
-	"election/forget-vote":        {105, [3]int{2, 0, 0}, [3]int{2, 0, 0}},
-	"election/count-twice":        {8, [3]int{0, 1, 0}, [3]int{0, 1, 0}},
-	"election/stale-vote":         {27, [3]int{0, 1, 0}, [3]int{0, 1, 0}},
-	"election/forget-own-vote":    {8, [3]int{0, 1, 0}, [3]int{0, 1, 0}},
-	"lease/no-fencing":            {2, [3]int{0, 1, 6}, [3]int{0, 1, 3}},
-	"lease/fence-writes":          {438, [3]int{1, 0, 5}, [3]int{1, 0, 5}},
-	"lease/forget-fence":          {202, [3]int{1, 1, 11}, [3]int{1, 1, 11}},
-	"lease/forget-token":          {2, [3]int{1, 0, 2}, [3]int{1, 0, 2}},
+	"abd/no-write-back":        {2, [3]int{0, 0, 38}, [3]int{0, 0, 5}},
+	"abd/small-quorum":         {0, [3]int{0, 0, 7}, [3]int{0, 0, 2}},
+	"abd/wall-clock":           {0, [3]int{0, 0, 5}, [3]int{0, 0, 4}},
+	"abd/ack-before-store":     {11, [3]int{1, 0, 4}, [3]int{1, 0, 4}},
+	"abd/shared-tag":           {309, [3]int{8, 0, 51}, [3]int{8, 0, 51}},
+	"election/forget-vote":     {105, [3]int{2, 0, 0}, [3]int{2, 0, 0}},
+	"election/count-twice":     {8, [3]int{0, 1, 0}, [3]int{0, 1, 0}},
+	"election/stale-vote":      {27, [3]int{0, 1, 0}, [3]int{0, 1, 0}},
+	"election/forget-own-vote": {8, [3]int{0, 1, 0}, [3]int{0, 1, 0}},
+	"lease/no-fencing":         {2, [3]int{0, 1, 6}, [3]int{0, 1, 3}},
+	"lease/fence-writes":       {438, [3]int{1, 0, 5}, [3]int{1, 0, 5}},
+	"lease/forget-fence":       {202, [3]int{1, 1, 11}, [3]int{1, 1, 11}},
+	"lease/forget-token":       {2, [3]int{1, 0, 2}, [3]int{1, 0, 2}},
+	// The program is built with the Go that runs the test, and another version makes other
+	// choices, so these are not as sharp and have no seed.
+	"pool/late-count":    {0, [3]int{1, 0, 0}, [3]int{0, 0, 0}},
+	"pool/ghost-waiter":  {0, [3]int{1, 0, 0}, [3]int{0, 0, 0}},
+	"pool/lost-grant":    {0, [3]int{2, 0, 0}, [3]int{0, 0, 0}},
+	"pool/failed-dial":   {0, [3]int{1, 0, 0}, [3]int{0, 0, 0}},
+	"pool/quiet-discard": {0, [3]int{1, 0, 0}, [3]int{0, 0, 0}},
+
 	"register/write-behind":       {9, [3]int{1, 0, 3}, [3]int{1, 0, 3}},
 	"register/no-dedup":           {0, [3]int{0, 0, 9}, [3]int{0, 0, 1}},
 	"register/forget-sessions":    {65, [3]int{1, 0, 97}, [3]int{1, 0, 1}},
@@ -342,7 +350,7 @@ func TestListedRarePathsAreTheSameRun(t *testing.T) {
 			}
 			same++
 		}
-		if same == 0 && tgt.Name != "wal" { // wal has no rare paths
+		if same == 0 && tgt.Name != "wal" && tgt.Name != "pool" { // these have none
 			t.Errorf("%s: no seed has rare paths", tgt.Name)
 		}
 	}
