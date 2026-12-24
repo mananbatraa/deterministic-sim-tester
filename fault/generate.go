@@ -51,6 +51,12 @@ type Profile struct {
 	// durable data silently. Each plan picks them once, because data that is
 	// damaged now hurts later too. Zero means a minority of Nodes.
 	MaxDamaged int
+	// Aftershocks is the probability that a crash or kill is followed by a
+	// crash of the same nodes soon after they are back. Some mistakes need
+	// that: a program that recovers wrongly shows it only if it stops again
+	// before it has written anything new. Nodes that fail independently almost
+	// never do that. Without [Crash] among Kinds, the second one is a kill.
+	Aftershocks float64
 }
 
 // Minority returns the largest number of nodes that is less than half of n, so
@@ -79,6 +85,9 @@ func (p *Profile) validate() error {
 		add("MaxFaults is %d, want between 0 and %d", p.MaxFaults, maxPerKind)
 	}
 	errs = append(errs, model.NotNegative("MaxDown", int64(p.MaxDown)), model.NotNegative("MaxDamaged", int64(p.MaxDamaged)))
+	if !(p.Aftershocks >= 0 && p.Aftershocks <= 1) { // also catches NaN
+		add("Aftershocks is %v, want a probability", p.Aftershocks)
+	}
 	for i, k := range p.Kinds {
 		info, ok := lookup(k)
 		switch {
@@ -140,6 +149,7 @@ func Generate(seed uint64, p Profile) (Plan, error) {
 		}
 		plan.Faults = append(plan.Faults, g.faults(info)...)
 	}
+	plan.Faults = append(plan.Faults, aftershocks(root.Fork("aftershocks"), &p, plan.Faults)...)
 	slices.SortStableFunc(plan.Faults, func(a, b Fault) int { return cmp.Compare(a.At, b.At) })
 	if p.MaxDown > 0 {
 		plan.Faults = limitDown(plan.Faults, p.MaxDown)
@@ -201,6 +211,35 @@ func (g *generator) faults(info kindInfo) []Fault {
 			f.Disk.Name = string(info.kind)
 		}
 		list = append(list, f)
+	}
+	return list
+}
+
+// aftershocks returns the crashes that follow the stops among faults.
+func aftershocks(r *rng.Rand, p *Profile, faults []Fault) []Fault {
+	if p.Aftershocks == 0 {
+		return nil
+	}
+	window := p.End - p.Start
+	var list []Fault
+	for _, f := range faults {
+		nodes := slices.Concat(f.Crash, f.Kill)
+		if len(nodes) == 0 || f.For == 0 || !r.Chance(p.Aftershocks) {
+			continue
+		}
+		again := Fault{At: model.AddTime(f.At+f.For, r.ExpDuration(window/30, 0)), For: max(r.ExpDuration(window/50, 0), 1)}
+		if again.At >= p.End {
+			continue
+		}
+		if again.For >= p.End-again.At {
+			again.For = 0
+		}
+		if slices.Contains(p.Kinds, Crash) {
+			again.Crash = nodes
+		} else {
+			again.Kill = nodes
+		}
+		list = append(list, again)
 	}
 	return list
 }

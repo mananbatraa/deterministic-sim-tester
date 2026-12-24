@@ -269,6 +269,62 @@ func TestMaxDownLeavesOtherKindsAlone(t *testing.T) {
 	}
 }
 
+// With Aftershocks the plan has all that it has without, and more crashes.
+func TestAftershocks(t *testing.T) {
+	count := func(p Plan) (n int) {
+		for _, f := range p.Faults {
+			if len(f.Crash)+len(f.Kill) > 0 {
+				n++
+			}
+		}
+		return n
+	}
+	for _, second := range []Kind{Crash, Kill} {
+		stops, always, half := 0, 0, 0
+		for seed := range uint64(200) {
+			p := fiveNodes()
+			if second == Kill {
+				p.Kinds = without(p.Kinds, Crash)
+			}
+			plain := generate(t, seed, p)
+			p.Aftershocks = 0.5
+			half += count(generate(t, seed, p)) - count(plain)
+			p.Aftershocks = 1
+			plan := generate(t, seed, p)
+			if err := plan.Validate(5); err != nil {
+				t.Fatal(err)
+			}
+			always += count(plan) - count(plain)
+
+			extra := plan.Clone().Faults
+			for _, f := range plain.Faults {
+				i := slices.IndexFunc(extra, func(g Fault) bool { return reflect.DeepEqual(f, g) })
+				if i < 0 {
+					t.Fatalf("seed %d: %v is missing", seed, f)
+				}
+				extra = slices.Delete(extra, i, i+1)
+				if len(f.Crash)+len(f.Kill) > 0 && f.For > 0 {
+					stops++
+				}
+			}
+			for _, f := range extra {
+				if (second == Crash) != (len(f.Crash) > 0) || f.At >= p.End {
+					t.Fatalf("seed %d: aftershock %v", seed, f)
+				}
+				if !slices.ContainsFunc(plain.Faults, func(g Fault) bool {
+					return slices.Equal(slices.Concat(g.Crash, g.Kill), slices.Concat(f.Crash, f.Kill)) && g.For > 0 && g.At+g.For <= f.At
+				}) {
+					t.Fatalf("seed %d: %v follows nothing", seed, f)
+				}
+			}
+		}
+		// A few would come after the end.
+		if always > stops || always < stops*9/10 || half < always*2/5 || half > always*3/5 {
+			t.Errorf("%s: %d stops, %d aftershocks, %d with a probability of a half", second, stops, always, half)
+		}
+	}
+}
+
 func TestLimitDown(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
@@ -437,6 +493,9 @@ func TestProfileErrors(t *testing.T) {
 		{"too many faults", func(p *Profile) { p.MaxFaults = 1001 }, "MaxFaults"},
 		{"negative limit", func(p *Profile) { p.MaxDown = -1 }, "MaxDown is negative"},
 		{"negative damage", func(p *Profile) { p.MaxDamaged = -1 }, "MaxDamaged is negative"},
+		{"negative probability", func(p *Profile) { p.Aftershocks = -0.1 }, "Aftershocks is -0.1"},
+		{"more than certain", func(p *Profile) { p.Aftershocks = 1.1 }, "Aftershocks is 1.1"},
+		{"no probability", func(p *Profile) { p.Aftershocks = math.NaN() }, "Aftershocks is NaN"},
 		{"damage to a single node", func(p *Profile) { p.Nodes = ids(0) }, "set MaxDamaged"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
