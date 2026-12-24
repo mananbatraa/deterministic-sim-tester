@@ -325,34 +325,74 @@ the same events; text that is not valid UTF-8 travels as base64.
 ### Engine 2: WebAssembly engine (`wasm/`) for real Go code
 
 Real services use goroutines, channels, `time.Now`, `time.After` and
-`crypto/rand`. Rewriting them as actors is not an option. Instead the target
+`crypto/rand`. Rewriting them as actors is not an option. Instead the program
 is compiled with `GOOS=wasip1 GOARCH=wasm` and executed inside
-[wazero](https://wazero.io), a pure Go WebAssembly runtime:
+[wazero](https://wazero.io), a WebAssembly runtime in pure Go.
 
-- **Scheduling.** Go on wasm is single threaded: the Go runtime multiplexes
-  all goroutines onto one thread and only switches at well-defined points.
-  Given identical inputs, it makes identical scheduling decisions.
-- **Time.** The host supplies the guest's `clock_time_get` (wall and
-  monotonic) from a virtual clock. When every goroutine is blocked, the Go
-  runtime calls `poll_oneoff` to sleep until its next timer; the host
-  intercepts that sleep and simply advances virtual time. This is time
-  compression for free.
-- **Randomness.** `random_get` is fed from the seeded PRNG, which also
-  seeds the runtime's map iteration order and `math/rand`.
-- **Network and disk.** The guest links a small SDK (`guest/`) whose
-  `net.Listener`/`net.Conn`, transport and storage implementations call into
-  the host through `//go:wasmimport` functions. The host's simulated network
-  and disk apply faults exactly as in engine 1.
+**A guest is a node.** `wasm.New` returns an ordinary `sim.Factory`. Each node of a cluster is an instance
+of its own, with its own memory, clocks and random stream, and not a goroutine in one big guest. So
+everything that engine 1 can do to a node works unchanged: a crash destroys the instance, a
+pause delays its timers, a clock fault changes what `time.Now` says on this node only, and `target`, `sweep`
+and `shrink` need no special case.
 
-A spike (Dec 21) confirmed the core idea: a guest spawning 5 goroutines with
-random sleeps, iterating a map and waiting on a 10 s timer produced the same
-output for the same seed every time, different output for a different seed,
-and finished 10.7 s of virtual time in ~0.12 s of wall time.
+**Control flow.** The program calls the host, and never the other way round, but the event loop has to run
+while the program sleeps. So the program runs in a coroutine (`iter.Pull`). It gets control in a
+callback of its node and keeps it until it sleeps; then the host function suspends the coroutine and the callback returns.
+There is still only one thing going on at a time, and no goroutine is scheduled by chance.
 
-Per-node clock skew is the one thing a single guest cannot express through
-`time.Now` (the whole guest shares one clock). Targets that accept an
-injectable clock get true per-node skew; others get skew at the network
-layer only. Adding a clock seam to raft-kv-store is part of the plan.
+```mermaid
+sequenceDiagram
+  participant L as event loop
+  participant N as Guest (sim.Node)
+  participant P as Go program (coroutine)
+  L->>N: Start
+  N->>P: resume
+  P->>P: goroutines run until all are blocked
+  P->>N: poll_oneoff: until T, or inbox
+  N->>L: SetTimer(T), return
+  L->>L: other events
+  L->>N: Receive: a message before T
+  N->>P: frame in the inbox, resume
+```
+
+| What the program sees | Where it comes from |
+|---|---|
+| Clocks | `Context.Now` and `Wall` of the node. They stand still while the program computes |
+| `poll_oneoff` | the only place where time passes. The Go runtime calls it when all goroutines are blocked, with its next timer and the descriptors that somebody reads from |
+| `random_get` | the node's random stream. The runtime takes the seeds of maps, `select` and `math/rand` from it |
+| stdout, stderr | a log event per line |
+| Arguments, environment | `wasm.Config` |
+| Files | there are none: opening one fails with "no such file". Creating one, and every other function of WASI, ends the run with a message instead of pretending |
+| Host calls | functions by name, defined by the harness (`Config.Calls`): `dst.call` and `dst.take` |
+| Inbox | descriptor 3, a stream of frames that `Guest.Post` appends to. As it is non-blocking, the runtime itself waits for "T or a frame" |
+
+**How a program ends.**
+
+| End | Failure |
+|---|---|
+| `os.Exit(0)`, end of `main` | none; `Guest.Exited` tells |
+| another exit code | `exit` |
+| panic, fatal error of the runtime, trap | `panic`, with the stack trace of the program |
+| all goroutines blocked for good | `deadlock`. A program that waits for the inbox is idle, not deadlocked |
+| too many host calls without sleeping | `livelock`. The Go runtime looks at the clock whenever it switches goroutines, so a loop with `Gosched` is counted |
+| computing for a minute of real time without sleeping | `aborted`, which `target` reports as an error and never as a verdict, because it depends on the machine |
+
+**Determinism check.** Whenever the program sleeps, the trace gets a `guest` event with a digest of all its host calls and
+of what they answered. Two runs that differ in anything are told apart there, even if the program prints
+nothing. Machine code and wazero's interpreter give the same trace, and a test compares them.
+
+**Limits.** Goroutines switch only where they block, so data races and races that need preemption cannot
+happen (`go test -race` is for those). The seeds of a program belong to its binary: another version of Go
+compiles another program, and the same seed is then another run. The interpreter, which is used on
+processors without a compiler in wazero, ends programs with more than 2000 nested calls.
+
+**Resources.** An instance has memory and a coroutine that the garbage collector does not free. A node can therefore implement
+`sim.Closer`; the engine closes it when it crashes and in `Sim.Close`. Compiling a Go program to machine code takes about a
+second (ten with the race detector), so `guests` keeps the result in the cache folder of the user. Starting an instance takes about
+6 ms.
+
+The programs are in `guests/` and are built when they are first needed. `DST_GUESTS` names a folder of
+programs that were built before.
 
 ## Packages
 
@@ -378,8 +418,10 @@ layer only. Adding a clock seam to raft-kv-store is part of the plan.
 | `targets/pingpong` | Tutorial protocol: exactly-once pings over a bad network with crashes |
 | `targets/register` | A server with named registers and its clients, checked for linearizability, with four planted server bugs and one mistake of the test harness |
 | `shrink` | Delta debugging (ddmin) over faults, places, rare paths and operations, weaker effects and shorter times; every candidate is a full deterministic run |
-| `wasm` | wazero host: virtual clock/sleep/rand, host-call bridge for network, disk, history and trace |
-| `guest` | SDK linked into wasm targets: simulated `net.Listener`/`net.Conn`, file storage, client workload hooks |
+| `wasm` | Runs a Go program as a node: wazero host with virtual time, seeded randomness, budgets, host calls and an inbox |
+| `guest` | Linked into programs that talk to the harness: `Call`, `Recv`, `Failf`; to come: `net.Listener`, `net.Conn` and files |
+| `guests` | Builds, compiles and caches the programs in its folders |
+| `guests/pool`, `targets/pool` | An ordinary Go program with goroutines that share a pool of connections, with five planted bugs, and its harness |
 | `targets/abd` | Quorum register without a leader, with five planted bugs, checked for linearizability |
 | `targets/election` | Leader election by terms and votes, with four planted bugs, checked by invariants |
 | `targets/lease` | Lock service with leases, and storage with fencing tokens, with four planted bugs |

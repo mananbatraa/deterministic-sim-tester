@@ -25,12 +25,14 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - name: vet
-        run: go vet ./...
+        run: |
+          go vet ./...
+          GOOS=wasip1 GOARCH=wasm go vet ./guest ./guests/... ./wasm/testdata/guest
       - name: test
         run: go test -race -count=1 ./...
       - name: test on 32 bits
         if: runner.arch == 'X64'
-        run: GOARCH=386 go test -count=1 ./fault/... ./history/... ./invariant/... ./lincheck/... ./shrink/... ./sim/... ./sweep/... ./target/... ./targets/... ./trace/...
+        run: GOARCH=386 go test -count=1 ./fault/... ./history/... ./invariant/... ./lincheck/... ./shrink/... ./sim/... ./sweep/... ./target/... ./targets/... ./trace/... ./wasm/...
       # Seeds that no test has seen, every one run twice.
       - name: sweep
         run: |

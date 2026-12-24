@@ -16,7 +16,7 @@ Handoff file between build runs. Read docs/DESIGN.md first.
 | 7 | Dec 24 12:50 | `shrink`: ddmin over faults and workload, time compression, verified repro files |
 | 8 | Dec 24 17:50 | `wasm` engine: wazero host, virtual clock and sleep, seeded random, host-call bridge |
 | 9 | Dec 24 23:50 | `guest` SDK: simulated net.Listener/net.Conn and storage over host calls; cross-run determinism check for wasm |
-| 10 | Dec 25 12:50 | raft-kv-store harness: cluster in one guest, KV workload, Raft invariants, seed sweep, triage |
+| 10 | Dec 25 12:50 | raft-kv-store harness: one guest per node, KV workload, Raft invariants, seed sweep, triage |
 | 11 | Dec 25 17:50 | distributed-cache harness (needs a listener/dialer seam PR there), sweep, triage |
 | 12 | Dec 25 23:50 | Findings: minimal repros, fix PRs in raft-kv-store / distributed-cache, docs/findings.md |
 | 13 | Dec 26 12:50 | Web viewer: space-time diagram, fault bands, history panel, violation highlight |
@@ -38,20 +38,21 @@ Handoff file between build runs. Read docs/DESIGN.md first.
 
 - Run 7 (Dec 24 12:50): milestone done. `shrink`: ddmin over faults, places, rare paths and operations, weaker effects, earlier and shorter times on round numbers, other seeds; a total order on sizes makes it end, and the result does not depend on the number of workers. `target.Load` and `target.Gate` limit the workload (`Spec.Load`, repro files, `dst run -ops -from -skip`); `abd`, `lease`, `register` and `wal` honour it, and all old seeds keep their hashes (compared over 1000 seeds per version). `dst shrink FILE` and `dst sweep -shrink`. The first failing seed of all 24 planted bugs shrinks to a verified local minimum: 21 of them to at most one fault, the largest is `abd/shared-tag` with 8 faults and 51 operations. 381 tests (752 with subtests) pass, also under -race, lint clean, 32-bit x86 fine. 33 deliberate bugs were injected by hand (4 did not compile): 8 survived at first, 4 of them got tests, 3 change nothing or only cost time, and one showed a line that was not needed; a new test also found that weakening an effect too early kept another one alive.
 
+- Run 8 (Dec 24 17:50): milestone done. `wasm`: a Go program compiled for wasip1 runs as an ordinary `sim.Node` in a coroutine (`iter.Pull`) under wazero. Time passes only in `poll_oneoff`, which suspends the program until its timer or a frame in its inbox (descriptor 3, `Guest.Post`); random numbers from the node's stream; output as log events; host calls by name (`Config.Calls`); budgets for host calls and, as a non-verdict, for real time; panic, exit code, deadlock, livelock and unsupported functions are separate failures; a digest of all host calls in the trace (`trace.KindGuest`). `guest`: `Call`, `Recv`, `Failf`. `guests`: builds, compiles and caches programs. Kernel: `sim.Closer`, `Sim.Close`, `DeviceOf`, `Device.Fail`, `FailExit`, `FailDeadlock`, `FailAborted`. New target `pool` (ordinary Go code in `guests/pool`, five planted bugs, all found within 100 seeds; the correct version passes 10,000 fresh seeds). `internal/spike` is gone. 442 tests pass, also under -race, lint clean; on 32-bit x86 the changed packages were run here and CI runs all. 45 deliberate bugs were injected by hand (two had to be rewritten to compile): 20 survived at first; 13 of them got tests, and the other 7 showed code that was not needed or change nothing.
+
 Nothing unfinished.
 
-## Next (run 8)
+## Next (run 9)
 
-Build the `wasm` engine: run a Go program compiled with `GOOS=wasip1 GOARCH=wasm` under wazero, deterministically. `internal/spike` has the proof of concept; replace it, do not keep both.
+The `guest` SDK: simulated connections and files for Go programs, and the host side of them.
 
-- Host functions of our own for `clock_time_get`, `poll_oneoff`, `random_get`, `sched_yield`; standard output goes to log events of the trace. Everything else of WASI that a Go program may call must either be harmless or fail loudly.
-- Time: virtual time moves only in `poll_oneoff`. Decide how it is joined to the event queue of `sim`: while the guest sleeps until T, the host has to deliver network and disk events that come before T, so the sleep must be able to end early. That is what `guest` (run 9) needs, so design the bridge now: a host call "wait for an event or until T", and typed calls for network, storage, history and log.
-- `random_get` draws from a named fork of the seed. Note that the Go runtime also takes the seed of its map iteration and of `math/rand` from it.
-- Budgets: virtual time, number of host calls, and a guest that spins without ever sleeping (wazero can close a module when a context is cancelled, but wall time must not decide the outcome; count calls, and treat the wall clock limit as an error and never as a verdict).
-- Exit codes, panics and `os.Exit` in the guest become a typed `sim.Failure`.
-- Compile a module once and instantiate it per run; measure how long an instance takes, because it bounds the sweeps.
-- It should end up as a `target.Target`, so that sweep, replay and shrink work for it unchanged. `target.Setup` gets a `*sim.Sim`; one node that owns the guest may be the simplest way.
-- Tests: same seed and same trace hash, other seed and other hash, goroutines, select, tickers, contexts with deadlines, map iteration, panic, exit, deadlock (all goroutines asleep), spinning.
+- **Every cluster node is a guest of its own**, not all in one guest. Then crashes, pauses, disks and clocks per node already work, and the fault plans apply unchanged. The older text of the schedule ("cluster in one guest") is out of date.
+- Host side (a new package, for example `wasm/bridge`): offers `Config.Calls` and `Config.Receive` for a node. Outgoing data becomes a `sim.Message` with `ctx.Send`; arriving messages are turned into frames with `Guest.Post`. A frame needs a type byte (connection opened, data, closed, disk operation finished, workload request).
+- Connections: `guest.Listen(addr)` and `guest.Dial(ctx, addr)` that return real `net.Listener` / `net.Conn` values with deadlines, so that `net/http` and gRPC-like code runs on them. TCP promises order and no loss, but `sim/net` loses, repeats and reorders packets: put sequence numbers, acknowledgements and retransmission into the host side, let a connection die after a timeout, and reset it when the other node has crashed (an unknown connection is answered with a reset). Names of nodes are the addresses.
+- One goroutine in the SDK reads `Recv` and distributes frames. `Recv` waits together with timers, so nothing else is needed. That goroutine also hides deadlocks of the program from the Go runtime (it waits for the inbox), so liveness checks have to find them.
+- Files: calls that map to `sim.Disk`. `Sync` is asynchronous there, so the answer comes as a frame and the goroutine that called it waits on a channel.
+- Client workload: a call that records invocations and completions in `history.Recorder`, or clients as native nodes that talk to the guests; the second is simpler to judge and to shrink (`target.Gate`).
+- Test: an echo service and an `net/http` server with several guests under `net.Hostile`, partitions, crashes; the same seed gives the same hash; compare the byte streams with a model.
 
 ## Notes for runs
 
@@ -84,3 +85,9 @@ Build the `wasm` engine: run a Go program compiled with `GOOS=wasip1 GOARCH=wasm
 - The simulator cannot freeze a node in the middle of a callback. Model that with Buggify and a timer, as `lease` does.
 - A test that counts how often the interesting thing happened ("too quiet") is worth having: it caught that refused requests were never seen in `lease`.
 - For mutation tests, copy the repository to a temporary folder per mutant and run only the package concerned, two at a time.
+- `wasm`: a run with guests must end with `Sim.Close` (`target` and `sim.CheckDeterminism` do that). Seeds of a guest belong to its binary, so tests must not pin seeds or hashes of `pool`: CI builds it with another version of Go than the sandbox. `GOTOOLCHAIN=go1.25.0 go test ./wasm ./targets/pool` tries that here.
+- Guest programs for tests are in `wasm/testdata/guest`, one per feature, chosen by the first argument. `go vet ./...` does not see code for wasip1; run `GOOS=wasip1 GOARCH=wasm go vet ./guest ./guests/... ./wasm/testdata/guest`.
+- The machine code of guests is cached in `~/.cache/dst/wasm`. Without it, compiling takes 1 s, and 11 s under the race detector.
+- The Go runtime sleeps for about 2 ms (virtual) before it reports a fatal error, so `Failure.At` is a little late.
+- Opening a file in a guest fails with ENOENT, as programs look for optional files (time zones, MIME types). Anything that would have an effect ends the run.
+- Mutation tests with `./wasm` need memory: a mutant without a memory limit makes the kernel kill processes. Run two at a time.

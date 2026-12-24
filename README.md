@@ -76,6 +76,7 @@ within 1000 seeds:
 | | the lock service hands out tokens again after a crash | 59% |
 | [`register`](targets/register/register.go): one server and its clients | four server bugs, one mistake of the test | 3% to 96% |
 | [`wal`](targets/wal/wal.go): a write-ahead log on a bad disk | six storage bugs | 7% to 82% |
+| [`pool`](targets/pool/target.go): real Go code, goroutines that share connections | five bugs with timeouts and full pools | 13% to 99% |
 
 The rare ones are the reason to run many seeds. `shared-tag`, for example, needs a client that gives up on a
 write after one replica has it, and then begins another write that does not see that replica.
@@ -304,20 +305,46 @@ second on one core of a cloud VM (`go test -bench . ./sim`).
 The same seed gives the same hash on amd64, arm64 and 32-bit x86; CI checks all
 three.
 
-Still to come: the WebAssembly engine for real services, and the viewer.
+Still to come: simulated connections and files for real Go programs, and the viewer.
 
-## Running real Go services
+## Running real Go programs
 
-Real Go services use goroutines, timers and `time.Now`, which makes them
-nondeterministic. The second engine will compile them to WebAssembly (`GOOS=wasip1`) and run
-them under [wazero](https://wazero.io) with a virtual clock: Go on wasm is
-single threaded, randomness comes from the seed, and when every goroutine is
-blocked the host jumps the clock straight to the next timer.
+Real Go code uses goroutines, timers and `time.Now`, which makes it nondeterministic. The second
+engine ([`wasm`](wasm/doc.go)) compiles a program to WebAssembly (`GOOS=wasip1`) and runs it
+under [wazero](https://wazero.io) as a node of the simulation:
 
-The first spike (`internal/spike`) already shows it: a guest with racing
-goroutines, random sleeps, map iteration and a 10 s timer prints the same
-output for the same seed on every run, and 10.7 s of virtual time pass in
-about 0.1 s of wall time.
+- Go on wasm has one thread, and all that the program learns from outside comes from the seed: the clocks, the
+  random numbers, and through them the order of maps and the choices of `select`.
+- When every goroutine is blocked, the engine suspends the whole program until its next timer or
+  message, while the rest of the simulation goes on. An hour of `time.Sleep` takes no time.
+- Crashes, pauses and clock faults work as for every other node. A crash destroys the memory of the program.
+- A panic, a deadlock, an exit code, a program that spins, and the use of something that is not simulated are
+  all told apart, with the stack trace of the program.
+
+```go
+module, err := guests.Load("pool")                 // go build + machine code, both cached
+program, err := wasm.New(wasm.Config{Module: module, Args: []string{"pool"}})
+s.AddNode("pool", program)
+```
+
+[`targets/pool`](targets/pool/target.go) tests [an ordinary Go program](guests/pool) that knows nothing of the simulator:
+goroutines that share a pool of connections, with timeouts and failing dials. Each of its five planted
+bugs is found within 100 seeds. One of them loses a connection if it is handed over in the very instant in
+which the waiter gives up:
+
+```
+$ dst sweep pool -bug lost-grant -seeds 100 -show 1
+seed 16: FAIL panic at 3.246143308s: panic: the pool has lost 1 of its 2 connections
+```
+
+(Which seed it is depends on the version of Go, because that compiles the program.) `dst shrink` then shows that no fault is
+needed for it: the timeouts are enough.
+
+Goroutines on wasm only take turns where they block. The engine finds races between timers, messages, timeouts
+and crashes, and leaves data races to `go test -race`.
+
+Programs talk to the harness through the small package [`guest`](guest/guest.go). Simulated connections and files for
+them are next.
 
 ## License
 
