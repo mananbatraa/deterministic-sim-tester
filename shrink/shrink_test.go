@@ -28,6 +28,11 @@ func firstFailure(t *testing.T, tgt *target.Target, bug string) target.Repro {
 	if k, ok := known[tgt.Name+"/"+bug]; ok && tgt.Name != "pool" && tgt.Name != "httpkv" { // whose seeds depend on the version of Go
 		o.Spec.Seed, o.Seeds = k.seed, 1
 	}
+	if tgt.Name == "httpkv" {
+		// The bug needs no faults. Removing them, which pool shows for a real program, would
+		// take ten minutes with the race detector.
+		o.Spec.Load.Ops, o.Spec.Plan = 20, &fault.Plan{}
+	}
 	var r target.Repro
 	sum, err := sweep.Run(context.Background(), tgt, o, func(rep *target.Report) error {
 		if rep.Failure != nil {

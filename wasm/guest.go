@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/experimental"
 	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/sys"
 
@@ -337,6 +338,7 @@ func (g *Guest) trace(what string) {
 func (g *Guest) run(yield func(parked) bool) {
 	g.yield = yield
 	ctx := context.WithValue(g.life, guestKey{}, g)
+	ctx = experimental.WithMemoryAllocator(ctx, experimental.MemoryAllocatorFunc(allocate))
 	// The empty name allows any number of instances.
 	cfg := wazero.NewModuleConfig().WithName("").WithStartFunctions()
 	mod, err := g.cfg.Module.runtime.InstantiateModule(ctx, g.cfg.Module.code, cfg)
