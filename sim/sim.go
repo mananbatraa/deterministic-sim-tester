@@ -106,6 +106,7 @@ type nodeState struct {
 	paused  bool
 	impl    Node     // nil unless up
 	ctx     *nodeCtx // nil unless up
+	closer  Closer   // impl, if it is one and still open
 	boots   int
 	boot    eventq.Handle // pending boot while booting
 	timers  []armedTimer  // sorted by ID
@@ -428,6 +429,27 @@ func (s *Sim) Kill(id NodeID) bool {
 	return true
 }
 
+// Close releases what the running nodes hold (see [Closer]) and ends the run if
+// it has not ended yet. The state of the nodes stays there to be looked at.
+// Only runs that have such nodes need it; closing twice is fine.
+func (s *Sim) Close() {
+	if s.inEvent {
+		s.misuse(noNode, "Close called from inside an event")
+		return
+	}
+	s.Stop()
+	for _, n := range s.nodes {
+		n.close()
+	}
+}
+
+func (n *nodeState) close() {
+	if c := n.closer; c != nil {
+		n.closer = nil
+		c.Close()
+	}
+}
+
 // stop takes a node down and discards its volatile state.
 func (s *Sim) stop(n *nodeState, detail string) {
 	s.queue.Remove(n.boot)
@@ -437,6 +459,7 @@ func (s *Sim) stop(n *nodeState, detail string) {
 	if n.ctx != nil {
 		n.ctx.dead = true
 	}
+	n.close()
 	backlog := n.backlog
 	n.boot, n.timers, n.backlog = eventq.Handle{}, nil, nil
 	n.ctx, n.impl, n.paused = nil, nil, false

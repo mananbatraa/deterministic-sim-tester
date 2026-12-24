@@ -42,6 +42,16 @@ type Node interface {
 // Factory builds the volatile state of a node at every boot.
 type Factory func(id NodeID) Node
 
+// Closer is an optional interface of a [Node] that holds something that the
+// garbage collector does not free, such as a program that runs inside of it.
+type Closer interface {
+	// Close releases what the node holds. The engine calls it once for every
+	// incarnation: when the node crashes, or in [Sim.Close]. If the node crashes
+	// in the middle of one of its own callbacks, Close runs inside of that
+	// callback. It must not have an effect on the simulation.
+	Close()
+}
+
 // Context is a node's window onto the simulated world. It is valid only
 // during the callback that received it.
 //

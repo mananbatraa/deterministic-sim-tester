@@ -190,9 +190,14 @@ func New(t *Target, spec Spec, o Options) (*Run, error) {
 func (r *Run) Sim() *sim.Sim { return r.sim }
 
 // Finish runs the simulation to its end and judges it. An error means that the
-// run could not be judged because the target itself is wrong.
+// run could not be judged because the target itself is wrong, or because the
+// engine had to give up (sim.FailAborted).
 func (r *Run) Finish() (Report, error) {
+	defer r.sim.Close()
 	res := r.sim.Run()
+	if f := res.Failure; f != nil && f.Kind == sim.FailAborted {
+		return Report{}, fmt.Errorf("target: %s, seed %d: %w", r.target.Name, r.spec.Seed, f)
+	}
 	rep := Report{Target: r.target.Name, Spec: r.spec, Result: res, Ops: r.gate.begun}
 	for _, id := range r.sim.Nodes() {
 		rep.Nodes = append(rep.Nodes, r.sim.Name(id))

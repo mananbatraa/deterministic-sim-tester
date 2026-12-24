@@ -54,6 +54,7 @@ func CheckDeterminism(cfg Config, setup func(s *Sim) error) (Result, error) {
 			return Result{}, fmt.Errorf("sim: setup of run %d: %w", i+1, err)
 		}
 		results[i] = s.Run()
+		s.Close()
 	}
 	a, b := results[0], results[1]
 	if a.Hash != b.Hash {

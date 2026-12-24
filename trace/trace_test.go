@@ -108,7 +108,7 @@ func TestCompare(t *testing.T) {
 
 func TestKindNames(t *testing.T) {
 	seen := map[string]bool{}
-	for k := KindBoot; k <= KindDiskCrash; k++ {
+	for k := KindBoot; k <= KindGuest; k++ {
 		s := k.String()
 		if strings.HasPrefix(s, "kind(") || seen[s] {
 			t.Errorf("kind %d has missing or duplicate name %q", k, s)

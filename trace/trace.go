@@ -46,6 +46,7 @@ const (
 	KindDiskDone                    // a disk operation that takes time completed
 	KindDiskCrash                   // a power failure hit a disk with unsynced data
 	KindBuggify                     // a node took a rare path on request
+	KindGuest                       // a WebAssembly guest ran until it blocked
 )
 
 var kindNames = [...]string{
@@ -56,7 +57,7 @@ var kindNames = [...]string{
 	KindLog: "log", KindFailure: "failure",
 	KindFaultStart: "fault-start", KindFaultEnd: "fault-end",
 	KindDisk: "disk", KindDiskDone: "disk-done", KindDiskCrash: "disk-crash",
-	KindBuggify: "buggify",
+	KindBuggify: "buggify", KindGuest: "guest",
 }
 
 // String returns the kind's stable lower-case name.

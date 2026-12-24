@@ -272,10 +272,14 @@ func (s *Sim) bootNode(n *nodeState) {
 		s.misuse(n.id, "the node factory returned nil")
 		return
 	}
+	closer, _ := impl.(Closer)
 	if n.status != StatusBooting {
+		if closer != nil {
+			closer.Close()
+		}
 		return // the factory reached around the engine and crashed its own node
 	}
-	n.status, n.ctx, n.impl = StatusUp, ctx, impl
+	n.status, n.ctx, n.impl, n.closer = StatusUp, ctx, impl, closer
 	s.active = ctx
 	impl.Start(ctx)
 }

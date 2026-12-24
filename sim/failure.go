@@ -22,6 +22,15 @@ const (
 	FailLivelock FailureKind = "livelock"
 	// FailMisuse: the engine's API was used incorrectly.
 	FailMisuse FailureKind = "misuse"
+	// FailExit: a program ended with an exit code other than 0.
+	FailExit FailureKind = "exit"
+	// FailDeadlock: everything inside a program waits for something that only
+	// the program itself could do.
+	FailDeadlock FailureKind = "deadlock"
+	// FailAborted: the engine gave up for a reason outside of the simulation,
+	// such as a limit on real time. This says nothing about the system under
+	// test, and the same seed may do better on another machine.
+	FailAborted FailureKind = "aborted"
 )
 
 // Failure describes the first thing that went wrong in a run. It is an error.

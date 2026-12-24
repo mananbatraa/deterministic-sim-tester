@@ -86,6 +86,16 @@ func (s *Sim) Disks() Disks { return s.disks }
 // Device connects a simulated device to one incarnation of a node.
 type Device struct{ c *nodeCtx }
 
+// DeviceOf returns the device of the incarnation that ctx belongs to, for nodes
+// that are simulated devices themselves. It is nil if ctx does not come from
+// this engine.
+func DeviceOf(ctx Context) *Device {
+	if c, ok := ctx.(*nodeCtx); ok {
+		return &Device{c}
+	}
+	return nil
+}
+
 // Node returns the node that the device belongs to.
 func (d *Device) Node() NodeID { return d.c.n.id }
 
@@ -101,6 +111,15 @@ func (d *Device) Now() time.Duration { return d.c.s.now }
 // and the end of an operation that takes time.
 func (d *Device) Trace(kind trace.Kind, name string, ref, digest uint64, detail string) {
 	d.c.s.emitNode(d.c.n, trace.Event{Kind: kind, Name: name, Ref: ref, Digest: digest, Detail: detail})
+}
+
+// Fail ends the run with f, whose Node, At and Seq are filled in, unless the
+// incarnation is dead or the run has failed before.
+func (d *Device) Fail(f Failure) {
+	if d.c.usable("Fail") {
+		f.Node = d.c.n.id
+		d.c.s.fail(&f)
+	}
 }
 
 // After schedules the completion of an operation: fn runs after delay as a
