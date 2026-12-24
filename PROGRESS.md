@@ -36,18 +36,22 @@ Handoff file between build runs. Read docs/DESIGN.md first.
 
 - Run 6 (Dec 23 23:50): milestone done. `target`: one interface for all systems, `Spec` and `Report`, one `Failure` with a stable oracle name, outcome "unknown" next to pass and fail, determinism check that also compares plan, history and verdict, repro files. `sweep`: seeds on all cores, reports in seed order. `cmd/dst` with `list`, `run`, `sweep`, `replay` (code in `internal/cli`). `trace.Writer` / `trace.Read` (JSON Lines). `invariant.Progress`. New targets `abd` (5 bugs), `election` (4), `lease` (4); `register`, `wal` and `pingpong` ported with the same results as before. Every bug is found within 1000 seeds with the default faults; the correct versions pass 10,000 fresh seeds each (`wal` 4,000). CI sweeps 1000 new seeds per target with every push, each run twice. 353 tests (692 with subtests) pass, also under -race, lint clean, 32-bit x86 fine. 46 deliberate bugs were injected by hand (2 did not compile): 11 survived at first, 10 of them got tests and one changes nothing (a leader has always voted for itself).
 
+- Run 7 (Dec 24 12:50): milestone done. `shrink`: ddmin over faults, places, rare paths and operations, weaker effects, earlier and shorter times on round numbers, other seeds; a total order on sizes makes it end, and the result does not depend on the number of workers. `target.Load` and `target.Gate` limit the workload (`Spec.Load`, repro files, `dst run -ops -from -skip`); `abd`, `lease`, `register` and `wal` honour it, and all old seeds keep their hashes (compared over 1000 seeds per version). `dst shrink FILE` and `dst sweep -shrink`. The first failing seed of all 24 planted bugs shrinks to a verified local minimum: 21 of them to at most one fault, the largest is `abd/shared-tag` with 8 faults and 51 operations. 381 tests (752 with subtests) pass, also under -race, lint clean, 32-bit x86 fine. 32 deliberate bugs were injected by hand (3 did not compile): 7 survived at first, 4 of them got tests, the other 3 change nothing or only cost time; one test also found that weakening an effect too early kept another one alive.
+
 Nothing unfinished.
 
-## Next (run 7)
+## Next (run 8)
 
-Build `shrink`, and `dst shrink FILE` that turns a repro file into a smaller one.
+Build the `wasm` engine: run a Go program compiled with `GOOS=wasip1 GOARCH=wasm` under wazero, deterministically. `internal/spike` has the proof of concept; replace it, do not keep both.
 
-- Input is a `target.Repro` that fails. First replay it; refuse if it does not fail with `Expect.Oracle`. A candidate counts only if its `Failure.Oracle` is the same. "Unknown" is not a failure. Give the search a budget of runs, and make the result independent of the number of workers.
-- Make Buggify explicit first: put the active names from `Sim.BuggifyPoints` (use `target.New` and `Run.Sim`) into `Buggify.Only`; the hash must stay the same. Then try to drop names, then all of `Buggify`.
-- ddmin over `Plan.Faults`, then drop single nodes and links from a fault, then shorten `For`, then move faults earlier and closer together. `Heal` must stay within `Instance.Faults.End` (`target` refuses other plans); healing earlier may shrink the run.
-- Workload: `target.Spec` has nothing for it yet. The simplest useful thing is an optional limit on the operations or on the time of the workload, that every target honours and that is part of `Spec`, repro files and `dst run`. Changing the plan changes which operations happen, so a list of single operations to keep would not be stable for clients that react to answers; it would be for `wal`, whose workload is fixed in advance.
-- Property tests: the result still fails with the same oracle, is a local minimum (removing any one fault makes it pass), and is the same every time. Run it on the first failing seed of every planted bug, and record sizes before and after for the README.
-- `dst sweep -out` could shrink what it saves (`-shrink`).
+- Host functions of our own for `clock_time_get`, `poll_oneoff`, `random_get`, `sched_yield`; standard output goes to log events of the trace. Everything else of WASI that a Go program may call must either be harmless or fail loudly.
+- Time: virtual time moves only in `poll_oneoff`. Decide how it is joined to the event queue of `sim`: while the guest sleeps until T, the host has to deliver network and disk events that come before T, so the sleep must be able to end early. That is what `guest` (run 9) needs, so design the bridge now: a host call "wait for an event or until T", and typed calls for network, storage, history and log.
+- `random_get` draws from a named fork of the seed. Note that the Go runtime also takes the seed of its map iteration and of `math/rand` from it.
+- Budgets: virtual time, number of host calls, and a guest that spins without ever sleeping (wazero can close a module when a context is cancelled, but wall time must not decide the outcome; count calls, and treat the wall clock limit as an error and never as a verdict).
+- Exit codes, panics and `os.Exit` in the guest become a typed `sim.Failure`.
+- Compile a module once and instantiate it per run; measure how long an instance takes, because it bounds the sweeps.
+- It should end up as a `target.Target`, so that sweep, replay and shrink work for it unchanged. `target.Setup` gets a `*sim.Sim`; one node that owns the guest may be the simplest way.
+- Tests: same seed and same trace hash, other seed and other hash, goroutines, select, tickers, contexts with deadlines, map iteration, panic, exit, deadlock (all goroutines asleep), spinning.
 
 ## Notes for runs
 
@@ -65,12 +69,15 @@ Build `shrink`, and `dst shrink FILE` that turns a repro file into a smaller one
 - `fault.Generate` uses `rng.New(seed).Fork("fault")` and not `Sim.Rand`, so that a generated plan and the same plan from a file give the same hash. Keep it that way for workloads too, for the shrinker. `TestGoldenPlan` pins the generator; changing the draws of a kind invalidates recorded seeds.
 - After `Plan.Heal`, packets and syncs that are under way keep their delay, and syncs queue behind each other. Give liveness checks several seconds (wal seed 160 was still waiting for slow syncs 1 s after healing; its test allows 10 s), and keep the workload going after healing.
 - To print a plan as JSON for people, use an encoder with `SetEscapeHTML(false)`, or ">" in links comes out as \u003e.
-- `fault.Fault` entries are independent on purpose. For shrinking, make Buggify explicit first: list the active names from `Sim.BuggifyPoints` in `Buggify.Only`, which replays to the same hash.
+- `fault.Fault` entries are independent on purpose, and the shrinker relies on it.
+- A target with a workload should set `Limits` and ask the `Gate` before every operation, after it has made its random choices; add `Gate.Wait()` to the pause before an operation; and leave out checks for progress if `Gate.Limited()`. `targets_test.go` checks all that.
+- `shrink_test.go` has a table with the size that every planted bug reaches. Changing the draws of a target or of the fault generator moves these numbers and the first failing seeds.
+- A new field in a fault must be added to `effectsOf` in `shrink/simplify.go`.
 - `history`: positions decide the order, not times, because many events share one instant. Pass `s.Now` to the recorder, never a node's clock. A timeout is `Info`; `Fail` is only for a server that says that it did nothing.
 - `lincheck`: write distinct values (`<client>.<number>`) in workloads. That finds more and is faster to check, above all for queues, which can run out of budget.
 - The clients in `targets/register` must not be restarted; list them in `Profile.Clients`. `ForgetSessions` is the rarest planted bug (10 of 300 seeds), because the same request has to arrive on both sides of a crash.
 - When fuzzing a target whose coverage varies (anything with JSON), add `-fuzzminimizetime 5x`, or the fuzzer spends all its time on minimizing.
-- `go test -race ./...` takes about three minutes here; `fault`, `targets/wal` and `internal/detlint` are the slow ones.
+- `go test -race ./...` takes about six minutes here; `shrink` (three minutes), `fault`, `targets/wal` and `internal/detlint` are the slow ones.
 - A new target goes into `targets/targets.go` and into `enginePackages` in `internal/detlint`. `targets_test.go` then checks every version of it for determinism.
 - Before you call a liveness failure of a target a bug, look at the trace. `net.Hostile` has bursts of loss that last for a number of packets, not for a time: a node that sends little can be cut off for 15 s after healing. That is why `lease` only promises that updates go on, and not that every client gets its turn.
 - To make a rare bug more frequent, add a `Buggify` point where the correct code could legally do something unusual (`abd`: give up in the middle of a store; `lease`: be held up before a write), and look for places in the target that hide the bug.

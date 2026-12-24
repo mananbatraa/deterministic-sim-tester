@@ -23,6 +23,7 @@ dst list                                        # systems to test, and their pla
 dst sweep abd                                   # 1000 seeds of the correct version
 dst sweep abd -bug no-write-back -out repros    # now with a bug
 dst replay repros/abd-no-write-back-2.json -v   # the same run again, explained
+dst shrink repros/abd-no-write-back-2.json      # the smallest run that fails like it
 ```
 
 The sweep finds seeds that break the system, and writes down everything that is
@@ -43,11 +44,12 @@ about 26 seconds.
 | Command | What it does |
 |---|---|
 | `dst run TARGET -seed N` | one seed; `-v` shows the faults and explains a failure, `-trace` writes every event as JSON Lines, `-history` what the clients saw, `-save` a file for `replay` |
-| `dst sweep TARGET -seeds N` | many seeds, with a summary by oracle; `-stop-after`, `-out DIR`, `-workers` |
+| `dst sweep TARGET -seeds N` | many seeds, with a summary by oracle; `-stop-after`, `-out DIR`, `-shrink`, `-workers` |
+| `dst shrink FILE` | turns a failing run into a small one; `-seeds 0` keeps its seed, `-max-runs` limits the search |
 | `dst replay FILE` | repeats a run and says whether it is the same execution, the same failure, or neither |
 
-All of them take `-check-determinism` (run everything twice and compare); `run` and `sweep` also take `-plan FILE` (faults
-written by hand), `-kinds "crash,packet loss"` and `-no-faults`. The exit code is 0
+`run`, `sweep` and `replay` take `-check-determinism` (run everything twice and compare); `run` and `sweep` also take `-plan FILE` (faults
+written by hand), `-kinds "crash,packet loss"`, `-no-faults`, and `-ops`, `-from` and `-skip` to run a part of the workload. The exit code is 0
 if all passed, 1 if something failed, 3 if nothing failed but a check could not be
 decided, which is never counted as a pass.
 
@@ -77,6 +79,53 @@ within 1000 seeds:
 
 The rare ones are the reason to run many seeds. `shared-tag`, for example, needs a client that gives up on a
 write after one replica has it, and then begins another write that does not see that replica.
+
+### Shrinking
+
+A seed that fails has dozens of faults and hundreds of operations, and nearly all of them
+are noise. [`shrink`](shrink) removes it: `dst shrink` leaves out faults and operations, and makes
+the faults that remain hit fewer nodes and links, do less, and come earlier. After every step it runs the whole simulation
+again, and keeps the step only if the same check fails. This is what remains of a run in which a server confirms
+writes before it stores them:
+
+```
+$ dst shrink repros/register-write-behind-9.json
+  before: 9 faults in 9 places, random rare paths, 214 operations
+  after:  1 fault in 1 place, 3 operations
+  923 runs, nothing can be left out any more
+...
+faults:
+  190ms to the end: crash (n0)
+  191ms: heal
+...
+    #1 c1 [43.236649ms, 72.18275ms] read(x) = "0"
+    #0 c3 [18.04504ms, 197.452384ms] cas(x, "0" -> "3.1") = true
+  The state is then "3.1", #2 has to be next, and none of these can be:
+    #2 c1 [116.77929ms, 305.224389ms] cas(x, "0" -> "1.2") = true
+```
+
+One crash in the wrong millisecond, and two clients have both swapped the same value. The first failing seed of every planted
+bug, before and after:
+
+| Bug | Faults | Operations |
+|---|---|---|
+| `abd`: no write-back, small quorum, wall clock | 26, 10, 10 → none | 255, 554, 353 → 5, 2, 4 |
+| `abd`: ack before store | 21 → 1 | 248 → 4 |
+| `abd`: shared tag | 25 → 8 | 270 → 51 |
+| `election`: forget vote | 53 → 2 | |
+| `election`: count twice, stale vote, forget own vote | 31, 24, 31 → none (one rare path) | |
+| `lease`: no fencing | 58 → none (one rare path) | 70 → 3 |
+| `lease`: fence writes, forget fence, forget token | 43, 29, 58 → 1 each | 74, 97, 12 → 5, 11, 2 |
+| `register`: write-behind, forget sessions, timeout is failure | 9, 19, 14 → 1 each | 214, 222, 191 → 3, 1, 5 |
+| `register`: no dedup, cached reads | 9, 16 → none | 316, 222 → 1, 3 |
+| `wal`: no dir sync | 12 → none | 119 → 1 |
+| `wal`: ack before sync, retry sync, trust cache, keep partial | 11, 10, 10, 12 → 1 each | 117, 117, 117, 119 → 1, 2, 2, 3 |
+| `wal`: no checksum | 11 → 2 | 117 → 1 |
+
+Most of these take less than half a second, `shared-tag` about two. "None" means that the network of the target,
+which always loses, repeats and reorders packets, is bad enough. The tests check for each of them that
+no fault, place, rare path or operation can be left out, that the correct version passes the same run, and that
+the result is the same with any number of cores.
 
 A new system is a [`target.Target`](target/target.go): a function that adds nodes, workload
 and checks to a run. Seeds, faults, verdicts, files and the command line come for free.
@@ -255,7 +304,7 @@ second on one core of a cloud VM (`go test -bench . ./sim`).
 The same seed gives the same hash on amd64, arm64 and 32-bit x86; CI checks all
 three.
 
-Still to come: the shrinker, the WebAssembly engine for real services, and the viewer.
+Still to come: the WebAssembly engine for real services, and the viewer.
 
 ## Running real Go services
 

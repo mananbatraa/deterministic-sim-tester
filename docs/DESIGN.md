@@ -287,7 +287,7 @@ its liveness checks would blame a correct system otherwise.
 
 All oracles report through one `Failure`. Its `Oracle` is a stable name without
 details of the run (`assertion`, `invariant: one leader per term`, `linearizability`,
-`determinism`), which is what the shrinker will compare. The engine's failures come first; the
+`determinism`), which is what the shrinker compares. The engine's failures come first; the
 history is only judged if there is none. There are three outcomes:
 
 | Outcome | When |
@@ -295,6 +295,12 @@ history is only judged if there is none. There are three outcomes:
 | `fail` | an oracle found a violation, even if the run was cut off |
 | `unknown` | none did, but the run hit a budget, a liveness deadline lies after its end, or the linearizability check ran out of steps |
 | `pass` | everything was checked |
+
+A spec can also limit the workload, for the shrinker. A `Load` says when it begins, after how
+many operations it ends, and which single ones to leave out. The clients ask a `Gate` before every operation;
+they make their random choices in any case, so that leaving one out changes little about the next. Without limits
+the gate changes nothing, and seeds keep their hashes. With limits a target must not check that operations go on after
+healing, because there may be none left.
 
 `CheckDeterminism` runs a spec twice and compares the traces, and also what is not in the
 trace: the plan, the history and the verdict.
@@ -371,7 +377,7 @@ layer only. Adding a clock seam to raft-kv-store is part of the plan.
 | `targets/wal` | Write-ahead log on the simulated disk, with six planted storage bugs that the tests must find |
 | `targets/pingpong` | Tutorial protocol: exactly-once pings over a bad network with crashes |
 | `targets/register` | A server with named registers and its clients, checked for linearizability, with four planted server bugs and one mistake of the test harness |
-| `shrink` | Delta debugging (ddmin) over fault schedule and workload, plus time compression of the schedule; every candidate is a full deterministic replay |
+| `shrink` | Delta debugging (ddmin) over faults, places, rare paths and operations, weaker effects and shorter times; every candidate is a full deterministic run |
 | `wasm` | wazero host: virtual clock/sleep/rand, host-call bridge for network, disk, history and trace |
 | `guest` | SDK linked into wasm targets: simulated `net.Listener`/`net.Conn`, file storage, client workload hooks |
 | `targets/abd` | Quorum register without a leader, with five planted bugs, checked for linearizability |
@@ -380,7 +386,7 @@ layer only. Adding a clock seam to raft-kv-store is part of the plan.
 | `targets` | The list of all targets |
 | `targets/raftkv` | Harness for raft-kv-store (wasm engine) |
 | `targets/dcache` | Harness for distributed-cache (wasm engine) |
-| `cmd/dst`, `internal/cli` | CLI: `list`, `run`, `sweep`, `replay`; to come: `shrink`, `view`, `bench` |
+| `cmd/dst`, `internal/cli` | CLI: `list`, `run`, `sweep`, `replay`, `shrink`; to come: `view`, `bench` |
 | `viewer/` | React + TypeScript web viewer for traces |
 
 ## Run lifecycle
@@ -415,12 +421,36 @@ flowchart LR
 
 ## Shrinking
 
-A failing run is described by `(seed, fault plan, workload)`. The shrinker
-first replays with the plan made explicit (no more randomly generated faults),
-then applies ddmin to the list of faults, then to the workload, then tries to
-pull every fault earlier in time and shorten durations. Each candidate is a
-full deterministic replay; a candidate is kept only if the same oracle fails.
-The output is a JSON repro file that `dst replay` and the viewer accept.
+A failing run is described by `(seed, fault plan, workload)`. The shrinker (`shrink`) replays
+it, lists the rare paths that were active in the plan (which gives the same hash), and then repeats these passes until none of them
+helps any more:
+
+| Pass | What it tries |
+|---|---|
+| Faults, rare paths | ddmin over the list |
+| Operations | end the workload earlier; begin it later; ddmin over single operations |
+| Places | ddmin over the nodes and links of each fault |
+| Effects | leave out one of several effects of a fault, then smaller delays and clock errors |
+| Times | heal earlier, move everything together, shorten each fault and move it, all to round numbers |
+| Other seeds | one fault less, or fewer operations, with each of the seeds 0 to 99 (optional) |
+
+Every candidate is a full deterministic run, and is kept only if the same oracle fails.
+
+- **Termination.** A run has a `Size`: faults, rare paths, operations, places, effects, strength and
+  time, compared in this order. Only a smaller run replaces the best one, whatever a pass proposes, so the
+  search cannot go in circles. A budget of runs bounds it as well.
+- **Parallel, but deterministic.** A pass offers a list of candidates, the smallest first. They run on all
+  cores, but the first one in the list that fails wins, and only those up to it are counted and remembered. The result, the
+  number of runs and every step are therefore the same with one worker or sixteen.
+- **Local minimum.** At the end, removing any one fault, place, rare path or operation makes the failure go away.
+  There may be a smaller run that takes two changes at once.
+- **Other seeds.** Beginning the workload later or leaving out an operation changes the luck of everything that follows,
+  so few operations rarely fail with the original seed even if they could. Trying others took `forget-sessions` from 97
+  operations to one. The seed in the file is then another; `-seeds 0` avoids that.
+- **Same oracle, not same bug.** A system with two bugs behind one oracle can slip from one to the other, as with
+  every shrinker.
+- **Verified.** The result is run twice more, compared event by event, and must have the hash that
+  goes into the file.
 
 ## Correctness oracles
 
