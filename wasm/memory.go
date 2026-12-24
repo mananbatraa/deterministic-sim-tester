@@ -2,7 +2,7 @@ package wasm
 
 import (
 	"math/bits"
-	"sync"
+	"sync" //dst:allow simulations that run in parallel share spare memory, which is always zero
 
 	"github.com/tetratelabs/wazero/experimental"
 )

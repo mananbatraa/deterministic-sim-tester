@@ -100,3 +100,4 @@ The harness for raft-kv-store: `guests/raftkv` and `targets/raftkv`. Changes to 
 - wazero's `WithCloseOnContextDone`, which ends programs that never sleep, costs about half of the time of a run of `httpkv` (948 ms against 430 ms). Run 14 could look for something cheaper.
 - `httpkv` takes 0.3 to 1 s of processor time per seed, about 100 times that of a native target. CI sweeps 150 seeds of it, and `shrink_test.go` shrinks only one of its bugs.
 - How rare bugs of `httpkv` were made findable: a long window between write and sync (group commit with 40 ms), clients that give up or wait before they repeat, and `Aftershocks`. More faults made it worse: the server was down or its disk was busy most of the time, and with 30 per kind the queue of slow syncs outlasted the healing.
+- After the last change to an engine package, run `go test ./internal/detlint` again. Run 9 did not, and CI failed because of an import of `sync` that needed a `//dst:allow` with a reason.
