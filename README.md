@@ -55,8 +55,8 @@ decided, which is never counted as a pass.
 
 ### What it finds
 
-The systems that come with it are small, apart from the last one, and correct as far as 10,000 seeds each can
-tell (4,000 for `wal`, 1,500 for `raftkv`). Every one except the tutorial also has versions with one mistake, all of which are found
+The systems that come with it are small, apart from the last two, and correct as far as 10,000 seeds each can
+tell (4,000 for `wal`, 1,500 for `raftkv`, 700 for `dcache`). Every one except the tutorial also has versions with one mistake, all of which are found
 within 1000 seeds:
 
 | Target | Planted bug | Seeds that find it |
@@ -79,6 +79,7 @@ within 1000 seeds:
 | [`pool`](targets/pool/target.go): real Go code, goroutines that share connections | five bugs with timeouts and full pools | 13% to 99% |
 | [`httpkv`](targets/httpkv/target.go): a real `net/http` server and its clients | seven bugs with syncs, torn logs, repeated requests and partial reads | 1% to 98% |
 | [`raftkv`](targets/raftkv/target.go): [raft-kv-store](https://github.com/mananbatraa/raft-kv-store), a real Raft cluster | six bugs with votes, acknowledgements, leases, stale reads and sessions, and **three that were in it** ([findings](docs/findings.md)) | see below |
+| [`dcache`](targets/dcache/target.go): [distributed-cache](https://github.com/mananbatraa/distributed-cache), a real cache with shards and failover | four mistakes of clients and operators, and **the version before its bugs were found** ([findings](docs/findings.md)) | see below |
 
 The rare ones are the reason to run many seeds. `shared-tag`, for example, needs a client that gives up on a
 write after one replica has it, and then begins another write that does not see that replica.
@@ -395,6 +396,22 @@ seed 7: FAIL invariant: storage keeps what it has confirmed at 2.480828389s: ...
 
 With remedies for these three, 1,500 seeds pass. The six planted bugs are found within the first 20 seeds, one of them with a partition that is given instead of drawn.
 A seed takes about three seconds of processor time.
+
+### A cache that may forget
+
+[`targets/dcache`](targets/dcache/target.go) does the same with [distributed-cache](https://github.com/mananbatraa/distributed-cache): five nodes in two shards, and three clients that use its Go SDK over the
+protocol of Redis. Replication is asynchronous and there is no quorum, so some lost writes are documented behaviour. The harness checks [what is promised nevertheless](docs/DESIGN.md#testing-distributed-cache-targetsdcache),
+and demands full linearizability again once the faults are over and the cluster has settled.
+
+In the published version, 16 of 90 seeds throw away data that was safely on all replicas. It takes no more than a primary that restarts faster than the others notice:
+
+```
+$ dst sweep dcache -bug published -stop-after 1
+seed 2: FAIL invariant: the last copy of a key is not thrown away at 6.4s: ... n4 had the last copy of once.ann.26 and has thrown it away by 6.3s; it was on all nodes of shard b before, and nobody has deleted it
+```
+
+[docs/findings.md](docs/findings.md) describes that and three more ways to lose data or a whole shard, all fixed in [distributed-cache#1](https://github.com/mananbatraa/distributed-cache/pull/1). With the fixes, 700 fresh seeds pass. A seed takes about four
+seconds of processor time.
 
 ## License
 

@@ -437,6 +437,13 @@ second (ten with the race detector), so `guests` keeps the result in the cache f
 The programs are in `guests/` and are built when they are first needed. `DST_GUESTS` names a folder of
 programs that were built before.
 
+A folder in `guests/` can be a module of its own. That keeps the needs of a program, such as a newer Go, out of the module of the simulator, and it opens a door: the
+go command decides by the path of a module what it may import, so a module called `github.com/mananbatraa/distributed-cache/simulated` can use the `internal` packages of
+that project, wherever it is stored. A second file next to `go.mod`, such as `published.mod`, makes the same program with other versions of its dependencies, under the name `dcache@published`.
+
+The host keeps one answer to a host call at a time, and the program allocates the memory for it in between. That can start the garbage collector, which lets other
+goroutines run, so `guest.Call` holds a lock. Without it, a call in another goroutine replaced the answer. `targets/dcache` found that: a client read `OK`, the answer to somebody else's write.
+
 ## Packages
 
 | Package | Responsibility |
@@ -475,7 +482,7 @@ programs that were built before.
 | `targets` | The list of all targets |
 | `guests/raftkv`, `targets/raftkv` | The nodes and clients of raft-kv-store as programs, and the harness that checks them; see below |
 | `internal/slow` | Whether real programs run slowly in this build (race detector, 32 bits), so that tests do fewer runs |
-| `targets/dcache` | Harness for distributed-cache (wasm engine) |
+| `guests/dcache`, `targets/dcache` | The nodes and clients of distributed-cache as programs, in a module of their own, and the harness that checks them; see below |
 | `cmd/dst`, `internal/cli` | CLI: `list`, `run`, `sweep`, `replay`, `shrink`; to come: `view`, `bench` |
 | `viewer/` | React + TypeScript web viewer for traces |
 
@@ -500,6 +507,33 @@ back through the terms of the entries before it. Where an entry comes from is al
 A run has three nodes, three clients and 6 s of virtual time. The faults end after 3 s. Clocks drift by up to 4%, less than the 10% for which
 raft-kv-store promises its lease reads. After healing every client has 3 s to get an answer: a disk may need one for a sync that it has begun, then there is an election, and a
 client that has failed for a while waits up to half a second between attempts.
+
+## Testing distributed-cache (`targets/dcache`)
+
+[distributed-cache](https://github.com/mananbatraa/distributed-cache) speaks the protocol of Redis, has shards with replicas, finds dead nodes by gossip, and keeps everything in memory. Its code
+is unchanged: `guests/dcache` starts `internal/node` with the flags that an operator would use, and the clients use its Go SDK. It dials and listens with package `net`, which on wasm is a loopback
+that takes any address. So every program has a relay for each other node, at the address where the code expects that node.
+
+A run has five nodes (a shard with two replicas, one with a single one), three clients and 25 s of virtual time. The faults, on average up to four of a kind, end after 8 s. Then the clients pause until 21 s, because the project needs that
+long at worst: 3 s until a node is dead, 1 s until it is replaced, 5 s until the next contact with a seed, and 5 s between the attempts of a replica to connect.
+
+**What can be checked?** A cache may forget. Replication is asynchronous, there is no quorum, and the README of the project says that a crash can lose the last writes and a partition the writes of
+one side. Checking the whole history for linearizability would report what is documented. The harness checks what remains:
+
+| Rule | What it says | What excuses a violation |
+|---|---|---|
+| one cluster after healing | all nodes see the same members and primaries by 21 s, and it stays that way | nothing |
+| replicas have what their primary has | one second after the last write, the nodes of a shard are equal, and no node has keys of another shard | nothing |
+| the last copy of a key is not thrown away | a key that was on all nodes of its shard, and that nobody deletes, is still somewhere | a crash of the last node that had it |
+| a replaced value does not come back | no read returns a value that was replaced by a confirmed write | trouble with the network in the 12 s before, or a crash within 1 s after the write |
+| expired values are gone | no read returns a value after its time to live | nothing |
+| values were written | no read returns what nobody has written under that key | nothing |
+| linearizability | of all operations from 21 s on, whatever is in the cache then | nothing |
+
+The nodes report their view and all their keys every 100 ms. Keys come in three kinds, because each rule needs other ones: `hot` keys are written, read and deleted by all clients, `once` keys are written a single time and stay,
+and `brief` keys expire after 300 ms. In the history, operations during the trouble have a mark in front of their key, and the model for linearizability allows everything for those.
+
+A key can be on its way from one node to another between two reports. The rule for the last copy therefore waits until all nodes that were running have reported again.
 
 ## Run lifecycle
 

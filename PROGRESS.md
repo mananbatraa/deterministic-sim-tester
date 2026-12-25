@@ -44,23 +44,26 @@ Handoff file between build runs. Read docs/DESIGN.md first.
 
 - Run 10 (Dec 25 12:50): milestone done. New target `raftkv`: raft-kv-store at `023ab58`, unchanged, as three nodes and three clients (`guests/raftkv`, with `relay`, `witness`, `mistake` and `mend`). Seven rules of Raft are checked from reports at its storage, transport and vote interfaces, next to linearizability. Six planted bugs, all found; three real bugs found in its write-ahead log, described in docs/findings.md with shrunk runs, and fixed in raft-kv-store#1 (open; checked here with a temporary `replace`: 300 seeds without any remedy lose nothing, before 20 of 80 did). The correct version passes 1,500 fresh seeds, and 1,200 more with the earlier deadline. `wasm` counts steps (`meter.go`) instead of real time, which halves the time of a run and makes an endless loop a verdict. 527 tests pass, also under -race, lint clean; on 32-bit x86 CI runs them. 20 deliberate bugs were put into `safety.go`: 4 survived the unit tests, one of them got a test, and the others only change a counter or nothing.
 
-Nothing unfinished, apart from raft-kv-store#1, which waits for Manan.
+- Run 11 (Dec 25 17:50): milestone done. New target `dcache`: distributed-cache as five nodes in two shards and three clients with its SDK (`guests/dcache`, `targets/dcache`). No seam was needed there: the guest is a module of its own whose path lets it import `internal/`, and relays stand at the addresses of the other nodes. Six invariants, and linearizability after the cluster has settled. Four planted mistakes and the version `published`, all found within 30 seeds. Real bugs: a fast restart of a primary makes its replicas throw everything away (16 of 90 seeds; shrinks to one restart of 1 ms and 3 operations), and three more around failovers, in docs/findings.md, fixed in distributed-cache#1 (open). With the fixes 700 fresh seeds pass; earlier versions of them failed 4 seeds, and each led to another fix. Fixed here: `guest.Call` mixed up answers when two goroutines called at once. 536 tests pass, also under -race, lint clean. 30 deliberate bugs were put into `rules.go` and `model.go`: 4 survived at first and got tests, and one more changes nothing that matters.
 
-## Next (run 11)
+Nothing unfinished, apart from raft-kv-store#1 and distributed-cache#1, which wait for Manan.
 
-The harness for distributed-cache: `guests/dcache` and `targets/dcache`. Changes there only by pull request.
+## Next (run 12)
 
-- If raft-kv-store#1 is merged: `go get github.com/mananbatraa/raft-kv-store@main`. The three `found-...` bugs are then gone, so take them out of `targets/raftkv` together with `mend`, whose tests fail on purpose with a fixed version, and say in docs/findings.md which version has the fixes.
-- distributed-cache keeps everything under `internal/`, so another module cannot import it, and calls `net.Listen` / `net.Dialer` directly. Look at first: does the program itself compile with `GOOS=wasip1`, and could `relay` serve it as it is? Package `net` works inside of a guest as a loopback, so a relay in both directions may be all that is needed. A guest must be built from a package that may import `internal/`, that is, one in that repository: a small `cmd` or an exported package with listener and dialer hooks, by a pull request. `guests.Build` takes any import path, and `DST_GUESTS` names a folder of programs that were built elsewhere.
-- It needs go 1.26, and go.mod here says 1.25.0. If it has to be a dependency, give its guest a module of its own.
-- Decide first what it promises (replication, quorum, what a lost node may lose) before writing an oracle. A cache may forget; look for stale reads after an acknowledged write, for keys that come back after a delete, and for replicas that never agree again after healing.
-- Reuse from `raftkv`: `relay`, the way clients work (patience, pauses, `Aftershocks`), counters that show whether a run is too quiet, and `reduced()` with `internal/slow` for tests.
-- Then sweep, shrink, and add what is found to docs/findings.md. Run 12 is for the pull requests and minimal runs.
+Findings: most of the milestone is done, because the fixes and docs/findings.md came with runs 10 and 11.
+
+- If raft-kv-store#1 is merged: `go get github.com/mananbatraa/raft-kv-store@main`. The three `found-...` bugs are then gone, so take them out of `targets/raftkv` together with `mend`, whose tests fail on purpose with a fixed version, and say in docs/findings.md which version has the fixes. A second module file, as in `guests/dcache`, could keep the old version as `-bug published`.
+- If distributed-cache#1 is merged: `cd guests/dcache && go get github.com/mananbatraa/distributed-cache@main && go mod tidy`. Leave `published.mod` alone.
+- More seeds for `raftkv` and `dcache` with other settings: more faults (`MaxFaults`), two nodes down at once, longer runs, `Aftershocks` for `dcache`. Triage what fails. CI only sweeps 60 and 40.
+- `dcache` does not cover a graceful leave (`Leave`, handover of a shard), nodes that join later, memory limits with replicas, or a cluster with old and new versions. The first two are the most promising places for more bugs: add a signal or a host call that makes a node leave.
+- Only by reading, not demonstrated: `followLoop` of distributed-cache never resets its backoff, so a replica that has had trouble once waits up to 5 s for every later attempt.
+- Shrink a run of each finding again with the final harness, and check that all files in docs/findings replay (`dst replay`) in a test or in CI.
+- Then get ready for the viewer (run 13): the JSON Lines trace has everything it needs; look at the size of a `dcache` trace (110,000 events) before choosing how to draw it.
 
 ## Notes for runs
 
 - Commit author: Manan Batra <159144232+mananbatraa@users.noreply.github.com> (git config in the clone).
-- Target repos: raft-kv-store exposes `raft` (Transport + Storage interfaces) publicly but calls time.Now directly; distributed-cache keeps everything under `internal/` and calls net.Listen / net.Dialer directly, so its harness must live in that repo or it needs a seam PR (listener/dialer hooks in node.Config).
+- Target repos: neither needed a change to run. raft-kv-store exposes `raft` (Transport + Storage interfaces); distributed-cache keeps everything under `internal/`, which the module path of `guests/dcache` opens.
 - go.mod says go 1.25.0 (wazero v1.12 needs it). distributed-cache is go 1.26.
 - Golden hashes in `sim/chaos_test.go`, `sim/net/laws_test.go` and `trace/trace_test.go` pin event order and encoding. If a deliberate engine change moves them, update them in the same commit and say why.
 - Keep test protocols subcritical: a node that sends more than one message per message received grows until the event budget and makes the suite crawl.
@@ -103,6 +106,10 @@ The harness for distributed-cache: `guests/dcache` and `targets/dcache`. Changes
 - The bug `uneven-timeouts` of `raftkv` is searched with a fixed partition (`aside`), because random plans almost never cut off the leader together with a client for long enough.
 - "entries of unknown origin" in the counters of `raftkv` must stay zero. If it does not, `safety.go` has lost track of a log, and the invariants are weaker than they look.
 - Liveness after healing: a sync that has begun before can take its full delay (0.8 s), then comes the election, then the longest pause of a client. `raftkv` allows 3 s; 2 s failed for one seed in about 2,000.
+- `dcache` takes about 4 s of processor time per seed, and its virtual time is 25 s. Its tests are reduced like those of `raftkv`.
+- `guests/dcache` is a module of its own: `go vet ./...`, `go mod tidy` and `go get` have to run in its folder, and a package that it uses from here must not import the simulator. It needs Go 1.26, which the go command downloads if necessary.
+- `go test` does not know that a test depends on the source of a guest. After a change to a guest or to package `guest`, use `-count=1`, or the result is an old one.
+- An oracle for `dcache` must be weaker than you think: a key can be between two nodes when both report, and a partition may discard confirmed writes. Look at the trace before calling something a bug (`calm`, `steady` and `missing` in `rules.go` came from false alarms).
 - To try a fix in a dependency: copy this repository to a temporary folder, `go mod edit -replace`, build `dst` there and run it there, because it builds the guests from the folder it runs in.
 - `httpkv` takes 0.3 to 1 s of processor time per seed, about 100 times that of a native target. CI sweeps 150 seeds of it, and `shrink_test.go` shrinks only one of its bugs.
 - How rare bugs of `httpkv` were made findable: a long window between write and sync (group commit with 40 ms), clients that give up or wait before they repeat, and `Aftershocks`. More faults made it worse: the server was down or its disk was busy most of the time, and with 30 per kind the queue of slow syncs outlasted the healing.

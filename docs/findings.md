@@ -59,3 +59,72 @@ torn write, but only at the very end of the file, and zeros in the header looked
 
 **Fix.** Every write is synced before the next one begins, so a torn one is the last. An unreadable record therefore is a torn write exactly if no intact record follows it. The same rule
 closes a gap on the other side: a damaged length that pointed behind the end of the file made the log drop all records after it without a word, and is now reported as corruption.
+
+## distributed-cache
+
+[distributed-cache](https://github.com/mananbatraa/distributed-cache) at `3fd73de`, tested by [`targets/dcache`](../targets/dcache/target.go). A cache may forget, and its README says when: a crash can take the last writes along, and a
+partition the writes of one side. What follows goes further than that. [distributed-cache#1](https://github.com/mananbatraa/distributed-cache/pull/1) fixes all of it. The target uses the code of that pull request, and
+`-bug published` the code from before.
+
+Of 90 seeds, 16 fail with the published code, all in the first way below. The other ways were behind it: they showed up while the fixes were tried out.
+
+### 1. An empty primary empties its replicas
+
+| | |
+|---|---|
+| Seen as | "the last copy of a key is not thrown away": all nodes of a shard had the key, nobody deleted it, and now nobody has it |
+| Seed | 12: 5 faults, 147 operations (also 2, 14, 17, 18, 26, 38, 48, 50, 53 and more) |
+| Smallest run | [one restart of the primary that takes 1 ms, 3 operations](findings/dcache-published.json) |
+| Consequence | the shard loses everything, although each of its replicas had a complete copy. An ordinary restart of a process is enough |
+
+A node is dead after 3 s of silence. A primary that comes back sooner has the role it was started with, the same epoch as before, and nothing in memory. For the cluster nothing has happened, so its replicas connect
+again. They ask to continue the old history, the new process does not know that one, and answers with a full copy of what it has: nothing.
+
+**Fix.** A replica remembers which primary, in which epoch, its data is from. It refuses a full copy from the same primary in the same epoch with another history, and gossips what it has. The primary
+steps down when it sees that, and the replica takes over, as after a crash.
+
+### 2. A deposed primary deletes from its copy
+
+| | |
+|---|---|
+| Seen as | "replicas have what their primary has": a replica lacks keys for good |
+| Shown by | a trace of seed 26 with an earlier version of the harness, and a test in distributed-cache |
+| Consequence | the replica is incomplete without knowing it, and the keys are gone when it takes over |
+
+When the ring changes, a primary moves the keys that it does not own any more to their owner, and deletes them when that has confirmed. If the node loses its role during the wait, it copies everything from the new primary, and then the
+deletes of the old move hit the new copy.
+
+**Fix.** Delete only while the node is still a primary, and do not let the role change in the middle.
+
+### 3. A write during the failover loses against an older one
+
+| | |
+|---|---|
+| Seen as | "a replaced value does not come back": a client reads a value although a later write was confirmed |
+| Shown by | a test in distributed-cache that fails with the old code; seed 5253 with a first version of the fix |
+| Consequence | confirmed writes vanish, although neither the node that confirmed them nor the network had any trouble |
+
+While a shard has no primary it is not on the ring, so its keys belong to other shards, which accept writes for them. When the replica takes over, it still has the old values. The other shard gives its keys back, but a
+moved key never replaces an existing one, and the new value is dropped.
+
+**Fix.** The shard stays on the ring as long as a replica can take over, and its keys answer `CLUSTERDOWN` until then. The first version of the fix asked for a replica with a complete copy. In seed 5253 the one that
+took over was a former primary that had not copied anything yet, but still had its old values.
+
+### 4. A shard without a primary
+
+| | |
+|---|---|
+| Seen as | "one cluster after healing": no primary 13 s after the last fault |
+| Seeds | 1014, 1031, 1077, 1123 and 1492 with earlier versions of the fix for the first mistake, which makes it more likely. Never seen in the published version, only by reading |
+| Consequence | the replicas wait for each other until somebody restarts one of them |
+
+All replicas agree on who takes over: the one that is furthest, and with equal progress the one with the lowest name. But a replica that has just started and has not seen a primary yet never takes over. If the choice falls on that one, nobody does.
+
+**Fix.** Replicas gossip that they are still joining, and are then chosen last.
+
+### What the fixes got wrong at first
+
+The first version of the pull request passed its own tests and 499 of 500 seeds. The seeds that failed, here and later, led to four more changes: how a replica notices that it has seen a primary (seed 1492), the case of seed 5253 above, 
+a restarted primary that confirmed writes for half a second before it stepped down, which then were lost (seed 5206), and a partition between a restarted primary and its only replica, in which both took over in the same epoch and the empty one won because of its
+name (seed 38). A primary now asks the others before it answers anybody, and a replica with a complete copy takes over in a higher epoch than one without. These seeds belong to code that is not published, so they cannot be replayed.
+With the final version, 700 fresh seeds pass.
