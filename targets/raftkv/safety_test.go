@@ -89,6 +89,7 @@ func TestSafety(t *testing.T) {
 			"the leader of term 2 has entry 2 of term 2, but entry 2 of term 1 was committed in term 1"},
 		{"a later leader lacks everything", append(slices.Clone(base), lead(2, 2, 0, none, e(1, 2), e(2, 2), e(3, 2))), complete, "has entry 2 of term 2"},
 		{"it shows with the first entry", append(slices.Clone(base), lead(2, 2, 0, none, e(1, 2))), complete, "has entry 1 of term 2"},
+		{"the same leader has another one", append(on(two, e(1, 2)), lead(0, 2, 1, none, e(1, 2)), lead(0, 2, 0, none, e(1, 1))), complete, "has entry 1 of term 1"},
 		{"a later leader has it", append(slices.Clone(base), lead(1, 2, 2, pos(2, 1), e(3, 2))), "", ""},
 		// An old leader does not know yet that another one has replaced its entries.
 		{"an earlier leader lacks an entry", slices.Concat(
