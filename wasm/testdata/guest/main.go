@@ -266,6 +266,16 @@ var programs = map[string]func(){
 			}
 		}
 	},
+	"polite": func() { // has something to do before it ends
+		start := time.Now()
+		asked := guest.Terminated()
+		fmt.Println("ready")
+		<-asked
+		fmt.Println("asked after", time.Since(start))
+		time.Sleep(time.Second)
+		<-guest.Terminated()
+		fmt.Println("done after", time.Since(start))
+	},
 	"recv": func() {
 		fmt.Printf("%q\n", guest.Recv())
 	},

@@ -74,6 +74,8 @@ const (
 	Harness Channel = iota
 	// Connections is for package bridge.
 	Connections
+	// Signals is for guest.Terminated.
+	Signals
 )
 
 // Config describes the program that runs on a node.
@@ -144,7 +146,7 @@ func New(cfg Config) (sim.Factory, error) {
 
 // checkCalls makes sure that no two host calls have the same name.
 func checkCalls(cfg *Config) error {
-	names := []string{callFail, callBuggify}
+	names := []string{callFail, callBuggify, callSignals}
 	names = slices.AppendSeq(names, maps.Keys(cfg.Calls)) //dst:allow sorted below
 	for _, extension := range cfg.Extensions {
 		names = slices.AppendSeq(names, maps.Keys(extension().Calls())) //dst:allow sorted below
@@ -187,6 +189,8 @@ type Guest struct {
 	ext   []Extension
 	files []*openFile // by descriptor, from fdFirstFile on; nil if closed
 
+	signals bool // the program wants to be asked before it ends
+
 	inbox  []byte
 	answer []byte    // of the last host call
 	lines  [2][]byte // unfinished lines of stdout and stderr
@@ -199,8 +203,9 @@ type Guest struct {
 }
 
 var (
-	_ sim.Node   = (*Guest)(nil)
-	_ sim.Closer = (*Guest)(nil)
+	_ sim.Node       = (*Guest)(nil)
+	_ sim.Closer     = (*Guest)(nil)
+	_ sim.Terminator = (*Guest)(nil)
 )
 
 // parked is what a sleeping program waits for.
@@ -286,6 +291,18 @@ func (g *Guest) PostOn(ctx sim.Context, ch Channel, frames ...[]byte) {
 		g.timer = 0
 	}
 	g.resume(ctx)
+}
+
+// Terminate implements [sim.Terminator]. Like SIGTERM it ends a program that has not said that it
+// wants to know (guest.Terminated), and otherwise only tells it.
+func (g *Guest) Terminate(ctx sim.Context) bool {
+	if g.ended {
+		return true // the machine goes on without it, as it did before
+	}
+	if g.signals {
+		g.PostOn(ctx, Signals, []byte{})
+	}
+	return g.signals
 }
 
 // Close ends the program without letting it do anything more.

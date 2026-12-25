@@ -62,6 +62,7 @@ func Buggify(name string) bool {
 const (
 	channelHarness = iota
 	channelConnections
+	channelSignals
 )
 
 // inbox distributes the frames that come from outside.
@@ -90,6 +91,10 @@ func receiving() {
 					connectionFrame(frame)
 					continue
 				}
+				if channel == channelSignals {
+					termination.once.Do(func() { close(termination.asked) })
+					continue
+				}
 				inbox.mu.Lock()
 				inbox.frames = append(inbox.frames, frame)
 				inbox.mu.Unlock()
@@ -114,6 +119,22 @@ func readFrame(r io.Reader) (channel byte, frame []byte, err error) {
 	frame = make([]byte, binary.LittleEndian.Uint32(head[:]))
 	_, err = io.ReadFull(r, frame)
 	return head[4], frame, err
+}
+
+// termination is what [Terminated] waits for.
+var termination = struct {
+	asked chan struct{}
+	once  sync.Once // closes asked
+}{asked: make(chan struct{})}
+
+// Terminated returns a channel that is closed when somebody asks the program to end, like
+// signal.NotifyContext with SIGTERM, which never comes in a simulation. A program that has not
+// called it by then ends without warning. One that has should end by itself, and is killed if
+// that takes too long.
+func Terminated() <-chan struct{} {
+	_, _ = Call("dst.signals", nil) // always exists
+	receiving()
+	return termination.asked
 }
 
 // Recv waits for the next frame that the harness sends (Guest.Post of package wasm).

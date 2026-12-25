@@ -556,6 +556,30 @@ func TestCrashAndRestart(t *testing.T) {
 	}
 }
 
+// A program that has not asked for it ends without warning, and one that has decides for itself.
+func TestTerminate(t *testing.T) {
+	stop := func(w *world, at time.Duration) { w.At(at, "stop", func() { w.Terminate(w.id) }) }
+
+	w := start(t, sim.Config{MaxTime: 5500 * time.Millisecond}, wasm.Config{}, "forever")
+	stop(w, 2500*time.Millisecond)
+	if res := w.Run(); res.Failure != nil || w.Status(w.id) != sim.StatusDown {
+		t.Fatal(res.Failure, w.Status(w.id))
+	}
+	wantLines(t, w.output(), "round 0", "round 1", "round 2")
+
+	w = start(t, sim.Config{}, wasm.Config{}, "polite")
+	stop(w, 2500*time.Millisecond)
+	stop(w, 2600*time.Millisecond) // a second request changes nothing
+	stop(w, time.Minute)           // and neither does one after the end
+	if res := w.Run(); res.Failure != nil || w.Status(w.id) != sim.StatusUp {
+		t.Fatal(res.Failure, w.Status(w.id))
+	}
+	if code, ok := w.guest().Exited(); !ok || code != 0 {
+		t.Errorf("exit code %d, %v", code, ok)
+	}
+	wantLines(t, w.output(), "ready", "asked after 2.5s", "done after 3.5s")
+}
+
 func TestPause(t *testing.T) {
 	w := start(t, sim.Config{}, wasm.Config{}, "ticker")
 	w.At(150*time.Millisecond, "pause", func() { w.Pause(w.id) })

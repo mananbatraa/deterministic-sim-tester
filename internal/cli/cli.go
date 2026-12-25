@@ -176,6 +176,7 @@ func (a *app) list(args []string) (int, error) {
 	}
 	a.printf("\nKinds of fault, for -kinds:\n  %s\n", joinKinds(fault.Kinds()))
 	a.printf("Kinds that destroy data silently, and are only used if you ask for them:\n  %s\n", joinKinds(fault.DamagingKinds()))
+	a.printf("Kinds that need a program that is made for them, and are only used if you or the target ask for them:\n  %s\n", joinKinds(fault.SpecialKinds()))
 	return ExitPass, nil
 }
 

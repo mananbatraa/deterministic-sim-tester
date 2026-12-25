@@ -458,6 +458,9 @@ func (g *Guest) handle(name string, req []byte) ([]byte, error) {
 			return []byte{1}, nil
 		}
 		return nil, nil
+	case callSignals:
+		g.signals = true
+		return nil, nil
 	}
 	fn, known := g.cfg.Calls[name]
 	for i := 0; i < len(g.ext) && !known; i++ {
@@ -473,6 +476,7 @@ func (g *Guest) handle(name string, req []byte) ([]byte, error) {
 const (
 	callFail    = "dst.fail"    // reports a broken assertion
 	callBuggify = "dst.buggify" // asks whether to take a rare path; the answer is empty for no
+	callSignals = "dst.signals" // asks to be told before the program is ended
 )
 
 // mem gives access to the memory of the program. Everything outside of it is
