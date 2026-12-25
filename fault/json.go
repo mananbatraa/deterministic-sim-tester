@@ -46,6 +46,7 @@ type faultJSON struct {
 	For   duration     `json:"for,omitzero"`
 	Crash []sim.NodeID `json:"crash,omitempty"`
 	Kill  []sim.NodeID `json:"kill,omitempty"`
+	Stop  []sim.NodeID `json:"stop,omitempty"`
 	Pause []sim.NodeID `json:"pause,omitempty"`
 	Net   *netJSON     `json:"net,omitempty"`
 	Clock *clockJSON   `json:"clock,omitempty"`
@@ -104,7 +105,7 @@ func (p Plan) MarshalJSON() ([]byte, error) {
 	for i, f := range p.Faults {
 		j := faultJSON{
 			At: duration(f.At), For: duration(f.For),
-			Crash: f.Crash, Kill: f.Kill, Pause: f.Pause, Flip: (*flipJSON)(f.Flip),
+			Crash: f.Crash, Kill: f.Kill, Stop: f.Stop, Pause: f.Pause, Flip: (*flipJSON)(f.Flip),
 		}
 		if n := f.Net; n != nil {
 			j.Net = &netJSON{
@@ -151,7 +152,7 @@ func (p *Plan) UnmarshalJSON(data []byte) error {
 	for _, j := range in.Faults {
 		f := Fault{
 			At: time.Duration(j.At), For: time.Duration(j.For),
-			Crash: j.Crash, Kill: j.Kill, Pause: j.Pause, Flip: (*Flip)(j.Flip),
+			Crash: j.Crash, Kill: j.Kill, Stop: j.Stop, Pause: j.Pause, Flip: (*Flip)(j.Flip),
 		}
 		if n := j.Net; n != nil {
 			f.Net = &net.Fault{

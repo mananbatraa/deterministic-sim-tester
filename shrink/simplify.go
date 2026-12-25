@@ -36,7 +36,7 @@ func placesOf(f *fault.Fault, nodes int) []place {
 		return out
 	}
 
-	ids := slices.Concat(f.Crash, f.Kill, f.Pause)
+	ids := slices.Concat(f.Crash, f.Kill, f.Stop, f.Pause)
 	everywhere := false
 	switch {
 	case f.Clock != nil:
@@ -75,6 +75,8 @@ func setPlaces(f *fault.Fault, places []place) {
 		f.Crash = ids
 	case len(f.Kill) > 0:
 		f.Kill = ids
+	case len(f.Stop) > 0:
+		f.Stop = ids
 	case len(f.Pause) > 0:
 		f.Pause = ids
 	case f.Net != nil:

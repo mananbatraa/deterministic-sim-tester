@@ -37,6 +37,10 @@ const (
 	Crash Kind = nameCrash
 	// Kill ends processes.
 	Kill Kind = nameKill
+	// Shutdown asks processes to end, and restarts them later. It is the way in
+	// which machines are updated, and only differs from Kill for programs that do
+	// something when they are asked, so it is not among [Kinds].
+	Shutdown Kind = nameStop
 	// Pause freezes processes.
 	Pause Kind = namePause
 
@@ -72,6 +76,7 @@ type kindInfo struct {
 	kind    Kind
 	needs   part
 	damages bool // destroys durable data without telling anyone
+	special bool // only of use for some targets, so nobody gets it without asking
 	stops   bool // stops or freezes processes
 	// draw completes a fault, whose times are set. It reports false if the kind
 	// makes no sense for the profile, such as a partition of a single node.
@@ -109,6 +114,7 @@ var kinds = []kindInfo{
 
 	{kind: Crash, stops: true, draw: func(g *generator, f *Fault) bool { f.Crash = g.victims(); return true }},
 	{kind: Kill, stops: true, draw: func(g *generator, f *Fault) bool { f.Kill = g.victims(); return true }},
+	{kind: Shutdown, stops: true, special: true, draw: (*generator).shutdown},
 	{kind: Pause, stops: true, draw: func(g *generator, f *Fault) bool { f.Pause = g.victims(); return true }},
 
 	{kind: ClockJump, needs: partClock, draw: func(g *generator, f *Fault) bool {
@@ -174,12 +180,15 @@ func percent(r *rng.Rand, lo, hi int) float64 { return float64(r.IntRange(lo, hi
 
 // Kinds returns every kind that is safe to use without further thought: the
 // nodes can tell that something went wrong, so a correct system copes. The rest
-// destroy data silently; see [DamagingKinds].
-func Kinds() []Kind { return kindsWhere(func(k kindInfo) bool { return !k.damages }) }
+// destroy data silently, see [DamagingKinds], or need a program that is made for them, see [SpecialKinds].
+func Kinds() []Kind { return kindsWhere(func(k kindInfo) bool { return !k.damages && !k.special }) }
 
 // DamagingKinds returns the kinds that destroy durable data without telling
 // anyone. No system survives them on every replica.
 func DamagingKinds() []Kind { return kindsWhere(func(k kindInfo) bool { return k.damages }) }
+
+// SpecialKinds returns the kinds that only make sense for some programs.
+func SpecialKinds() []Kind { return kindsWhere(func(k kindInfo) bool { return k.special }) }
 
 // Supported returns those of [Kinds] that the network, clocks and disks of a
 // run can carry out.
@@ -188,7 +197,7 @@ func Supported(s *sim.Sim) []Kind {
 	_, hasClock := clock.Of(s)
 	_, hasDisk := disk.Of(s)
 	has := [...]bool{partEngine: true, partNet: hasNet, partClock: hasClock, partDisk: hasDisk}
-	return kindsWhere(func(k kindInfo) bool { return !k.damages && has[k.needs] })
+	return kindsWhere(func(k kindInfo) bool { return !k.damages && !k.special && has[k.needs] })
 }
 
 func kindsWhere(keep func(kindInfo) bool) []Kind {

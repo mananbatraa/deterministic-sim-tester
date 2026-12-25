@@ -52,7 +52,7 @@ type executor struct {
 	disk  *disk.Disks
 
 	active []func() // per fault: ends it, or nil if it is not in force
-	down   []int    // per node: crashes and kills in force
+	down   []int    // per node: crashes, kills and shutdowns in force
 	paused []int    // per node: pauses in force
 }
 
@@ -101,6 +101,11 @@ func (x *executor) begin(f *Fault) func() {
 		return x.hold(f, x.down, x.s.Crash, x.s.Restart)
 	case len(f.Kill) > 0:
 		return x.hold(f, x.down, x.s.Kill, x.s.Restart)
+	case len(f.Stop) > 0:
+		return x.hold(f, x.down, x.s.Terminate, func(n sim.NodeID) bool {
+			x.s.Kill(n) // it had its time
+			return x.s.Restart(n)
+		})
 	case len(f.Pause) > 0:
 		return x.hold(f, x.paused, x.s.Pause, x.s.Resume)
 	case f.Net != nil:

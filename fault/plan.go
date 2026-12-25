@@ -45,6 +45,10 @@ type Fault struct {
 	// Kill ends the processes of these nodes and restarts them when the fault
 	// ends. Unsynced data survives.
 	Kill []sim.NodeID
+	// Stop asks the processes of these nodes to end, like SIGTERM, and kills and
+	// restarts them when the fault ends. So For is the time that a node has to
+	// finish and the time that it is away together. See [sim.Sim.Terminate].
+	Stop []sim.NodeID
 	// Pause freezes these nodes. It affects the processes that are running when
 	// it begins, not those started later.
 	Pause []sim.NodeID
@@ -83,6 +87,7 @@ func (f Flip) String() string {
 const (
 	nameCrash = "crash"
 	nameKill  = "kill"
+	nameStop  = "shutdown"
 	namePause = "pause"
 	nameNet   = "network fault"
 	nameClock = "clock fault"
@@ -91,7 +96,7 @@ const (
 )
 
 // Name returns what kind of fault this is: the name given to a network, clock
-// or disk fault, or "crash", "kill", "pause" or "bit flip".
+// or disk fault, or "crash", "kill", "shutdown", "pause" or "bit flip".
 func (f *Fault) Name() string {
 	custom := ""
 	name := ""
@@ -100,6 +105,8 @@ func (f *Fault) Name() string {
 		name = nameCrash
 	case len(f.Kill) > 0:
 		name = nameKill
+	case len(f.Stop) > 0:
+		name = nameStop
 	case len(f.Pause) > 0:
 		name = namePause
 	case f.Net != nil:
@@ -156,6 +163,8 @@ func (f *Fault) processes() []sim.NodeID {
 		return f.Crash
 	case len(f.Kill) > 0:
 		return f.Kill
+	case len(f.Stop) > 0:
+		return f.Stop
 	default:
 		return f.Pause
 	}
@@ -193,7 +202,8 @@ func (p Plan) Clone() Plan {
 	p.Faults = slices.Clone(p.Faults)
 	for i := range p.Faults {
 		f := &p.Faults[i]
-		f.Crash, f.Kill, f.Pause = slices.Clone(f.Crash), slices.Clone(f.Kill), slices.Clone(f.Pause)
+		f.Crash, f.Kill = slices.Clone(f.Crash), slices.Clone(f.Kill)
+		f.Stop, f.Pause = slices.Clone(f.Stop), slices.Clone(f.Pause)
 		if f.Net = clone(f.Net); f.Net != nil {
 			f.Net.Links = slices.Clone(f.Net.Links)
 		}
@@ -244,7 +254,7 @@ func (p Plan) Validate(nodes int) error {
 func (f *Fault) validate(nodes int) error {
 	errs := []error{model.NotNegative("At", f.At), model.NotNegative("For", f.For)}
 	set := 0
-	for _, ids := range [][]sim.NodeID{f.Crash, f.Kill, f.Pause} {
+	for _, ids := range [][]sim.NodeID{f.Crash, f.Kill, f.Stop, f.Pause} {
 		if len(ids) == 0 {
 			continue
 		}

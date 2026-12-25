@@ -18,7 +18,7 @@ import (
 // and every part of it is still a valid fault.
 func TestPlacesAndEffectsOfEveryKind(t *testing.T) {
 	const nodes = 4
-	kinds := slices.Concat(fault.Kinds(), fault.DamagingKinds())
+	kinds := slices.Concat(fault.Kinds(), fault.DamagingKinds(), fault.SpecialKinds())
 	seen := map[string]int{}
 	for seed := range uint64(300) {
 		plan, err := fault.Generate(seed, fault.Profile{
@@ -60,7 +60,7 @@ func TestPlacesAndEffectsOfEveryKind(t *testing.T) {
 				}
 			}
 
-			process := len(f.Crash)+len(f.Kill)+len(f.Pause) > 0
+			process := len(f.Crash)+len(f.Kill)+len(f.Stop)+len(f.Pause) > 0
 			all := effectsOf(fresh())
 			if (len(all) == 0) != (process || f.Flip != nil) {
 				t.Fatalf("%v has %d effects", f, len(all))

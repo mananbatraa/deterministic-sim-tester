@@ -133,6 +133,7 @@ func TestProcessFaultsOverlap(t *testing.T) {
 	}{
 		{"one crash", Plan{Faults: []Fault{{At: sec(1), For: sec(2), Crash: ids(1)}}}, "uu ud ud uu uu uu uu"},
 		{"kill", Plan{Faults: []Fault{{At: sec(1), For: sec(2), Kill: ids(0, 1)}}}, "uu dd dd uu uu uu uu"},
+		{"shutdown without a handler", Plan{Faults: []Fault{{At: sec(1), For: sec(2), Stop: ids(0, 1)}}}, "uu dd dd uu uu uu uu"},
 		{"pause", Plan{Faults: []Fault{{At: sec(1), For: sec(2), Pause: ids(0)}}}, "uu pu pu uu uu uu uu"},
 		{"forever", Plan{Faults: []Fault{{At: sec(2), Crash: ids(0)}}}, "uu uu du du du du du"},
 		{"until healed", Plan{Heal: sec(4), Faults: []Fault{{At: sec(2), Crash: ids(0)}, {At: sec(1), For: sec(9), Pause: ids(1)}}},
@@ -146,6 +147,9 @@ func TestProcessFaultsOverlap(t *testing.T) {
 		{"back to back", Plan{Faults: []Fault{
 			{At: sec(1), For: sec(1), Crash: ids(0)}, {At: sec(2), For: sec(1), Crash: ids(0)},
 		}}, "uu du du uu uu uu uu"},
+		{"shutdown of a node that is down", Plan{Faults: []Fault{
+			{At: sec(1), For: sec(2), Crash: ids(0)}, {At: sec(2), For: sec(3), Stop: ids(0)},
+		}}, "uu du du du du uu uu"},
 		{"pauses that overlap", Plan{Faults: []Fault{
 			{At: sec(1), For: sec(2), Pause: ids(0)}, {At: sec(2), For: sec(3), Pause: ids(0)},
 		}}, "uu pu pu pu pu uu uu"},
@@ -161,6 +165,66 @@ func TestProcessFaultsOverlap(t *testing.T) {
 				t.Errorf("got  %s\nwant %s", got, tt.want)
 			}
 		})
+	}
+}
+
+// slowToStop takes some time to finish, and then says so and does nothing more.
+type slowToStop struct {
+	busy
+	needs time.Duration
+	now   func() time.Duration // true time
+	log   *[]string
+}
+
+func (n *slowToStop) Terminate(ctx sim.Context) bool {
+	*n.log = append(*n.log, fmt.Sprint("asked at ", n.now()))
+	ctx.SetTimer(n.needs, "finished")
+	return true
+}
+
+func (n *slowToStop) Timer(ctx sim.Context, id sim.TimerID, tag string) {
+	if tag != "finished" {
+		n.busy.Timer(ctx, id, tag)
+		return
+	}
+	*n.log = append(*n.log, fmt.Sprint("finished at ", n.now().Round(ms)))
+}
+
+// A node that wants to do something before it ends has as long as the fault lasts.
+func TestShutdownGivesTime(t *testing.T) {
+	for _, tt := range []struct {
+		needs time.Duration
+		plan  Plan
+		want  []string
+	}{
+		{500 * ms, Plan{Faults: []Fault{{At: time.Second, For: 2 * time.Second, Stop: ids(0)}}}, []string{"asked at 1s", "finished at 1.5s"}},
+		{3 * time.Second, Plan{Faults: []Fault{{At: time.Second, For: 2 * time.Second, Stop: ids(0)}}}, []string{"asked at 1s"}},
+		{3 * time.Second, Plan{Heal: 2 * time.Second, Faults: []Fault{{At: time.Second, Stop: ids(0)}}}, []string{"asked at 1s"}},
+		{100 * ms, Plan{Faults: []Fault{ // a paused process does not see the request
+			{At: time.Second, For: 2 * time.Second, Pause: ids(0)}, {At: 2 * time.Second, For: 5 * time.Second, Stop: ids(0)},
+		}}, []string{"asked at 3s", "finished at 3.1s"}},
+		{100 * ms, Plan{Faults: []Fault{
+			{At: time.Second, For: 5 * time.Second, Pause: ids(0)}, {At: 2 * time.Second, For: time.Second, Stop: ids(0)},
+		}}, nil},
+	} {
+		s, err := sim.New(world(t, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var log []string
+		s.AddNode("slow", func(sim.NodeID) sim.Node { return &slowToStop{needs: tt.needs, now: s.Now, log: &log} })
+		if err := tt.plan.Apply(s); err != nil {
+			t.Fatal(err)
+		}
+		if res := s.RunUntil(10 * time.Second); res.Failure != nil {
+			t.Fatal(res.Failure)
+		}
+		if !slices.Equal(log, tt.want) {
+			t.Errorf("%v\ngot  %q\nwant %q", tt.plan, log, tt.want)
+		}
+		if boots := s.Stats().Boots; boots != 2 || states(s) != "u" {
+			t.Errorf("%v\n%d boots, state %s", tt.plan, boots, states(s))
+		}
 	}
 }
 
@@ -329,7 +393,7 @@ func TestApplyKeepsItsOwnCopy(t *testing.T) {
 }
 
 func everything() Profile {
-	return Profile{Start: 500 * ms, End: 15 * time.Second, Kinds: append(Kinds(), DamagingKinds()...), MaxDown: 2}
+	return Profile{Start: 500 * ms, End: 15 * time.Second, Kinds: all(), MaxDown: 2}
 }
 
 // auditRun runs a generated plan and compares the trace with what a naive
@@ -366,7 +430,7 @@ func auditRun(t testing.TB, seed uint64) error {
 			if f.For == 0 || end > plan.Heal {
 				end = plan.Heal
 			}
-			hit := slices.Contains(f.Crash, sim.NodeID(id)) || slices.Contains(f.Kill, sim.NodeID(id))
+			hit := slices.Contains(f.Crash, sim.NodeID(id)) || slices.Contains(f.Kill, sim.NodeID(id)) || slices.Contains(f.Stop, sim.NodeID(id))
 			if !crash {
 				hit = slices.Contains(f.Pause, sim.NodeID(id))
 			}
@@ -387,6 +451,7 @@ func auditRun(t testing.TB, seed uint64) error {
 	}
 	open := map[uint64]int{}
 	down, paused := [nodes]bool{}, [nodes]bool{}
+	resumed := [nodes]time.Duration{}
 	for i := range down {
 		down[i] = true
 	}
@@ -407,12 +472,13 @@ func auditRun(t testing.TB, seed uint64) error {
 		case trace.KindPause:
 			paused[e.Node] = true
 		case trace.KindResume:
-			paused[e.Node] = false
+			paused[e.Node], resumed[e.Node] = false, e.At
 			if stopped(e.Node, e.At, false) {
 				return fmt.Errorf("%v: resumed during a pause", e)
 			}
 		case trace.KindSend, trace.KindTimerFire:
-			if stopped(e.Node, e.At, true) || down[e.Node] || paused[e.Node] {
+			// A request to end waits for a paused node, behind everything that came before it.
+			if stopped(e.Node, e.At, true) && e.At != resumed[e.Node] || down[e.Node] || paused[e.Node] {
 				return fmt.Errorf("%v: active while stopped", e)
 			}
 		case trace.KindBuggify:

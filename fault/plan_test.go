@@ -177,7 +177,7 @@ func TestValidate(t *testing.T) {
 	}{
 		{"empty", Plan{}, ""},
 		{"one of each", Plan{Heal: 10, Buggify: &sim.Buggify{}, Faults: []Fault{
-			{Crash: ids(0)}, {Kill: ids(1, 2)}, {Pause: ids(2)}, {Net: block},
+			{Crash: ids(0)}, {Kill: ids(1, 2)}, {Stop: ids(1)}, {Pause: ids(2)}, {Net: block},
 			{Clock: &clock.Fault{Everywhere: true, Jump: 1}}, {Disk: &disk.Fault{Everywhere: true, Full: true}},
 			{At: 9, For: 100, Crash: ids(0)}, {Flip: &Flip{Bits: 1}},
 		}}, ""},
@@ -191,6 +191,7 @@ func TestValidate(t *testing.T) {
 		{"unknown node", Plan{Faults: []Fault{{Crash: ids(3)}}}, "unknown node n3"},
 		{"negative node", Plan{Faults: []Fault{{Kill: ids(-1)}}}, "unknown node"},
 		{"node twice", Plan{Faults: []Fault{{Pause: ids(1, 2, 1)}}}, "n1 is listed twice"},
+		{"unknown node to stop", Plan{Faults: []Fault{{Stop: ids(3)}}}, "unknown node n3"},
 		{"bad network fault", Plan{Faults: []Fault{{Net: &net.Fault{Everywhere: true}}}}, "no effect"},
 		{"bad clock fault", Plan{Faults: []Fault{{Clock: &clock.Fault{Nodes: ids(9), Jump: 1}}}}, "unknown node n9"},
 		{"bad disk fault", Plan{Faults: []Fault{{Disk: &disk.Fault{Nodes: ids(0), SyncError: 2}}}}, "SyncError is 2"},
@@ -215,6 +216,7 @@ func TestString(t *testing.T) {
 		Faults: []Fault{
 			{At: ms, For: 2 * ms, Crash: ids(0, 1)},
 			{Kill: ids(2)},
+			{Stop: ids(2, 0)},
 			{Pause: ids(1)},
 			{Net: &net.Fault{Name: "split", Links: []net.Link{{From: 0, To: 1}}, Block: true}},
 			{Net: &net.Fault{Everywhere: true, Loss: 0.5}},
@@ -227,6 +229,7 @@ func TestString(t *testing.T) {
 	}
 	want := `1ms for 2ms: crash (n0 n1)
 0s to the end: kill (n2)
+0s to the end: shutdown (n2 n0)
 0s to the end: pause (n1)
 0s to the end: split (block: n0>n1)
 0s to the end: network fault (loss 0.5: all links)

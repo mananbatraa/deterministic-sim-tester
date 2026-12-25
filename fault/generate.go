@@ -43,7 +43,7 @@ type Profile struct {
 	// DefaultMaxFaults.
 	MaxFaults int
 
-	// MaxDown is how many nodes may be crashed, killed or paused at the same
+	// MaxDown is how many nodes may be crashed, killed, shut down or paused at the same
 	// time. Zero means that there is no limit. [Minority] keeps a majority
 	// running.
 	MaxDown int
@@ -115,7 +115,7 @@ func (p *Profile) maxDamaged() int {
 //
 // Every kind has its own random stream, so taking one out of the profile
 // leaves the faults of the others as they were. The one exception is MaxDown,
-// which crashes, kills and pauses share: without the one, there may be room for
+// which crashes, kills, shutdowns and pauses share: without the one, there may be room for
 // more of the other.
 func Generate(seed uint64, p Profile) (Plan, error) {
 	if err := p.validate(); err != nil {
@@ -211,6 +211,50 @@ func (g *generator) faults(info kindInfo) []Fault {
 			f.Disk.Name = string(info.kind)
 		}
 		list = append(list, f)
+		if len(f.Stop) > 0 && g.r.Chance(0.5) {
+			list = append(list, g.rolling(&list[len(list)-1])...)
+		}
+	}
+	return list
+}
+
+// shutdown draws a fault that asks nodes to end. Whoever does that waits for a
+// while before the kill, so it lasts longer than other faults.
+func (g *generator) shutdown(f *Fault) bool {
+	f.Stop = g.victims()
+	if f.For > 0 {
+		f.For = model.AddTime(f.For, (g.p.End-g.p.Start)/20)
+		if f.For >= g.p.End-f.At {
+			f.For = 0
+		}
+	}
+	return true
+}
+
+// rolling turns the shutdown of some nodes into that of one, and returns those of
+// all others, one soon after the other. That is how a cluster gets a new version,
+// and hard on programs that need some time after a restart until they are of use to
+// the others again.
+func (g *generator) rolling(first *Fault) []Fault {
+	others := slices.DeleteFunc(slices.Clone(g.targets), func(id sim.NodeID) bool { return id == first.Stop[0] })
+	order := slices.Concat(first.Stop[:1], shuffled(g.r, others))
+	first.Stop = order[:1:1]
+	var list []Fault
+	last := *first
+	for _, id := range order[1:] {
+		if last.For == 0 {
+			break // it is down until the end
+		}
+		// Later than the one before, or the restart of that would not be over.
+		last.At = model.AddTime(model.AddTime(last.At+last.For, 1), g.r.ExpDuration((g.p.End-g.p.Start)/50, 0))
+		if last.At >= g.p.End {
+			break
+		}
+		if last.For >= g.p.End-last.At {
+			last.For = 0
+		}
+		last.Stop = []sim.NodeID{id}
+		list = append(list, last)
 	}
 	return list
 }
@@ -407,6 +451,8 @@ func limitDown(faults []Fault, limit int) []Fault {
 			f.Crash = allowed
 		case f.Kill != nil:
 			f.Kill = allowed
+		case f.Stop != nil:
+			f.Stop = allowed
 		default:
 			f.Pause = allowed
 		}

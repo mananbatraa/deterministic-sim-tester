@@ -21,7 +21,7 @@ func generate(t testing.TB, seed uint64, p Profile) Plan {
 	return plan
 }
 
-func all() []Kind { return append(Kinds(), DamagingKinds()...) }
+func all() []Kind { return slices.Concat(Kinds(), DamagingKinds(), SpecialKinds()) }
 
 func fiveNodes() Profile {
 	return Profile{Nodes: ids(0, 1, 2, 3, 4), Start: time.Second, End: 11 * time.Second, Kinds: all()}
@@ -96,8 +96,12 @@ func TestEveryKindComesUp(t *testing.T) {
 		if runs[k] < seeds/4 || runs[k] > seeds*6/10 {
 			t.Errorf("%s comes up in %d of %d plans", k, runs[k], seeds)
 		}
-		// On average 3.5 faults in half of the plans.
-		if k != RarePaths && (total[k] < seeds || total[k] > seeds*5/2) {
+		// On average 3.5 faults in half of the plans, and more if one of them makes others follow.
+		most := seeds * 5 / 2
+		if k == Shutdown {
+			most = seeds * 5
+		}
+		if k != RarePaths && (total[k] < seeds || total[k] > most) {
 			t.Errorf("%s: %d faults in %d plans", k, total[k], seeds)
 		}
 	}
@@ -254,7 +258,7 @@ func TestMaxDown(t *testing.T) {
 	}
 }
 
-// The limit only touches crashes, kills and pauses.
+// The limit only touches crashes, kills, shutdowns and pauses.
 func TestMaxDownLeavesOtherKindsAlone(t *testing.T) {
 	others := func(p Plan) []Fault {
 		return slices.DeleteFunc(p.Clone().Faults, func(f Fault) bool { return len(f.processes()) > 0 })
@@ -322,6 +326,42 @@ func TestAftershocks(t *testing.T) {
 		if always > stops || always < stops*9/10 || half < always*2/5 || half > always*3/5 {
 			t.Errorf("%s: %d stops, %d aftershocks, %d with a probability of a half", second, stops, always, half)
 		}
+	}
+}
+
+// Some shutdowns go through the whole cluster, one node after the other, and all of them give the nodes time to finish.
+func TestRollingRestarts(t *testing.T) {
+	p := fiveNodes()
+	p.Kinds, p.MaxFaults, p.Steady = []Kind{Shutdown}, 1, true
+	complete := map[string]bool{}
+	for seed := range uint64(500) {
+		plan := generate(t, seed, p)
+		for i, f := range plan.Faults {
+			if f.For != 0 && f.For < 500*ms {
+				t.Fatalf("seed %d: %v is too short", seed, f)
+			}
+			if i+5 > len(plan.Faults) {
+				continue
+			}
+			order := ""
+			for j, next := range plan.Faults[i : i+5] {
+				if len(next.Stop) != 1 || strings.Contains(order, next.Stop[0].String()) || j > 0 && next.For != 0 && next.For != f.For {
+					break
+				}
+				if j > 0 {
+					if last := plan.Faults[i+j-1]; next.At <= last.At+last.For {
+						break
+					}
+				}
+				order += next.Stop[0].String()
+			}
+			if len(order) == len("n0n1n2n3n4") {
+				complete[order] = true
+			}
+		}
+	}
+	if len(complete) < 20 {
+		t.Errorf("only %d orders in which all nodes were restarted: %v", len(complete), complete)
 	}
 }
 
@@ -567,6 +607,7 @@ func TestGoldenPlan(t *testing.T) {
 7.669362725s for 98.924736ms: duplication (duplicate 0.42: all links)
 7.803664235s for 302.298874ms: duplication (duplicate 0.22: n0>n1 n0>n2 n0>n3 n0>n4 n1>n0 n2>n0 n3>n0 n4>n0)
 8.748895287s for 110.481722ms: clock jump (jump +35m25.447503386s: n1)
+8.813189418s for 518.838971ms: shutdown (n2)
 buggify: activate 0.25, fire 0.05
 11s: heal`
 	if got := generate(t, 7, p).String(); got != want {
