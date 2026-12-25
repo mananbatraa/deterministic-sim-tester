@@ -3,6 +3,7 @@ package targets
 import (
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,10 @@ func seeds(tgt *target.Target, n uint64) uint64 {
 	switch {
 	case tgt.Name == "httpkv":
 		return n / 5
+	case tgt.Name == "dcache" && strconv.IntSize == 32:
+		// One run takes three minutes and 512 MiB in the interpreter, and a few at once are more than the
+		// address space has room for. The tests of the package itself do two there.
+		return 0
 	case tgt.Name == "dcache" && slow.Guests:
 		return 1
 	case tgt.Name == "raftkv" && slow.Guests:
