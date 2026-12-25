@@ -34,6 +34,15 @@ func seeds(tgt *target.Target, n uint64) uint64 {
 	return n
 }
 
+// parallel lets a test of one target run at the same time as those of the others. A run of dcache has eight
+// programs with 64 MiB of memory each. The race detector multiplies that, and with several runs at once the tests
+// of this package alone took 9 GiB.
+func parallel(t *testing.T, tgt *target.Target) {
+	if tgt.Name != "dcache" || !slow.Guests {
+		t.Parallel()
+	}
+}
+
 func TestAll(t *testing.T) {
 	var names []string
 	for _, tgt := range All() {
@@ -58,7 +67,7 @@ func TestEveryVersionIsDeterministic(t *testing.T) {
 	for _, tgt := range All() {
 		for _, bug := range append([]string{""}, tgt.BugNames()...) {
 			t.Run(tgt.Name+"/"+bug, func(t *testing.T) {
-				t.Parallel()
+				parallel(t, &tgt)
 				hashes := map[trace.Hash]bool{}
 				n := seeds(&tgt, 10)
 				for seed := range n {
@@ -121,7 +130,7 @@ func TestCorrectVersionsPassWithAPartOfTheWorkload(t *testing.T) {
 			continue
 		}
 		t.Run(tgt.Name, func(t *testing.T) {
-			t.Parallel()
+			parallel(t, &tgt)
 			done := 0
 			n := seeds(&tgt, 200)
 			for seed := range n {
@@ -158,7 +167,7 @@ func TestALimitCutsOffTheEnd(t *testing.T) {
 			continue
 		}
 		t.Run(tgt.Name, func(t *testing.T) {
-			t.Parallel()
+			parallel(t, &tgt)
 			for seed := range seeds(&tgt, 10) {
 				var all, some trace.Recorder
 				run := func(rec *trace.Recorder, load target.Load) target.Report {
