@@ -19,9 +19,11 @@ func seeds(tgt *target.Target, n uint64) uint64 {
 	switch {
 	case tgt.Name == "httpkv":
 		return n / 5
+	case tgt.Name == "dcache" && slow.Guests:
+		return 1
 	case tgt.Name == "raftkv" && slow.Guests:
 		return max(n/50, 1)
-	case tgt.Name == "raftkv":
+	case tgt.Name == "raftkv" || tgt.Name == "dcache":
 		return max(n/10, 2)
 	}
 	return n

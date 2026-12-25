@@ -28,11 +28,14 @@ jobs:
         run: |
           go vet ./...
           GOOS=wasip1 GOARCH=wasm go vet ./guest ./guests/... ./wasm/testdata/guest ./wasm/testdata/files ./wasm/bridge/testdata/peer
+          cd guests/dcache # a module of its own
+          go mod tidy -diff
+          GOOS=wasip1 GOARCH=wasm go vet .
       - name: test
         run: go test -race -count=1 -timeout 45m ./...
-      # Under the race detector and on 32 bits this package does only a few runs.
-      - name: test raft-kv-store
-        run: go test -count=1 -timeout 30m ./targets/raftkv
+      # Under the race detector and on 32 bits these packages do only a few runs.
+      - name: test raft-kv-store and distributed-cache
+        run: go test -count=1 -timeout 45m -p 1 ./targets/raftkv ./targets/dcache
       - name: test on 32 bits
         if: runner.arch == 'X64'
         run: GOARCH=386 go test -count=1 -timeout 60m ./fault/... ./history/... ./invariant/... ./lincheck/... ./shrink/... ./sim/... ./sweep/... ./target/... ./targets/... ./trace/... ./wasm/...
@@ -45,6 +48,7 @@ jobs:
             case "$target" in # several real programs with net/http in every run
               httpkv) seeds=150 ;;
               raftkv) seeds=60 ;;
+              dcache) seeds=40 ;;
             esac
             ./dst sweep "$target" -seed $((GITHUB_RUN_NUMBER * 1000000)) -seeds $seeds -check-determinism
           done

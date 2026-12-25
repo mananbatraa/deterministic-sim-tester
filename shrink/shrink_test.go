@@ -116,7 +116,7 @@ func TestEveryPlantedBugBecomesSmall(t *testing.T) {
 			if tgt.Name == "httpkv" && bug != "one-read" {
 				continue // a run takes 100 times as long as one of the others
 			}
-			if tgt.Name == "raftkv" {
+			if tgt.Name == "raftkv" || tgt.Name == "dcache" {
 				continue // and here 500 times; it is an ordinary target for the shrinker
 			}
 			t.Run(tgt.Name+"/"+bug, func(t *testing.T) {
@@ -335,6 +335,9 @@ func TestCancel(t *testing.T) {
 // Listing the rare paths that were active is the same run.
 func TestListedRarePathsAreTheSameRun(t *testing.T) {
 	for _, tgt := range targets.All() {
+		if tgt.Name == "dcache" {
+			continue // has no rare paths
+		}
 		same := 0
 		seeds := uint64(40)
 		if tgt.Name == "httpkv" {

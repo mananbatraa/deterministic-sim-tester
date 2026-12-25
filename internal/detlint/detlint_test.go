@@ -15,7 +15,7 @@ import (
 var enginePackages = []string{
 	"fault", "history", "invariant", "lincheck", "target", "sim", "sim/clock", "sim/disk", "sim/net", "sim/rng", "sim/tcp", "trace", "wasm", "wasm/bridge",
 	"internal/canon", "internal/eventq", "internal/model", "internal/wire",
-	"targets", "targets/abd", "targets/election", "targets/httpkv", "targets/lease", "targets/pingpong", "targets/pool", "targets/raftkv", "targets/register", "targets/wal",
+	"targets", "targets/abd", "targets/dcache", "targets/dcache/report", "targets/election", "targets/httpkv", "targets/lease", "targets/pingpong", "targets/pool", "targets/raftkv", "targets/register", "targets/wal",
 }
 
 func TestEngineIsClean(t *testing.T) {
