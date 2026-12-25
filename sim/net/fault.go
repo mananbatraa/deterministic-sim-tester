@@ -174,6 +174,15 @@ func (n *Network) Heal() int {
 	return count
 }
 
+// InForce returns the faults in force, oldest first. The caller must not change their links.
+func (n *Network) InForce() []Fault {
+	faults := make([]Fault, len(n.faults))
+	for i := range n.faults {
+		faults[i] = n.faults[i].Fault
+	}
+	return faults
+}
+
 // ActiveFaults returns the IDs of the faults in force, oldest first.
 func (n *Network) ActiveFaults() []sim.FaultID {
 	ids := make([]sim.FaultID, len(n.faults))

@@ -257,3 +257,32 @@ func TestSpareAndHardCutTogether(t *testing.T) {
 		t.Errorf("events = %v", events)
 	}
 }
+
+// InForce shows the faults as they were injected, until they are cleared.
+func TestInForce(t *testing.T) {
+	_, n, _ := build(t, 1, 2, Config{})
+	names := func() string {
+		var all []string
+		for _, f := range n.InForce() {
+			all = append(all, f.Name)
+		}
+		return strings.Join(all, " ")
+	}
+	if got := names(); got != "" {
+		t.Errorf("a new network has %q", got)
+	}
+	slow := inject(t, n, Fault{Name: "slow", Everywhere: true, Delay: time.Second})
+	inject(t, n, Cut("cut", []Link{{0, 1}}))
+	if got := names(); got != "slow cut" {
+		t.Errorf("in force: %q", got)
+	}
+	if f := n.InForce()[0]; f.Delay != time.Second || !f.Everywhere {
+		t.Errorf("the first one is %+v", f)
+	}
+	if !n.Clear(slow) {
+		t.Error("Clear failed")
+	}
+	if got := names(); got != "cut" {
+		t.Errorf("in force after one was cleared: %q", got)
+	}
+}
