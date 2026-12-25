@@ -25,6 +25,8 @@ const (
 	// Published changes nothing about the programs. They are built from distributed-cache as it was before the
 	// mistakes that the simulator has found were fixed.
 	Published = "published"
+	// Restarts is the same with a later version: the one before planned restarts were made to keep all data.
+	Restarts = "restarts"
 )
 
 // Memory is the limit of a node, in bytes, with [Evicts].

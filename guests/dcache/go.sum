@@ -14,8 +14,8 @@ github.com/klauspost/cpuid/v2 v2.4.0 h1:S6Hrbc7+ywsr0r+RLapfGBHfyefhCTwEh3A0tV91
 github.com/klauspost/cpuid/v2 v2.4.0/go.mod h1:19jmZ9mjzoF//ddRSUsv0zfBTJWh3QJh9FNxZTMrGxU=
 github.com/kylelemons/godebug v1.1.0 h1:RPNrshWIDI6G2gRW9EHilWtl7Z6Sb1BR0xunSBf0SNc=
 github.com/kylelemons/godebug v1.1.0/go.mod h1:9/0rRGxNHcop5bhtWyNeEfOS8JIWk580+fNqagV/RAw=
-github.com/mananbatraa/distributed-cache v0.0.0-20261225135958-4709a4d204d1 h1:zDD89qGFl9mSUZHl33QCR35RlvEmNVGxPC/jyc5tD9s=
-github.com/mananbatraa/distributed-cache v0.0.0-20261225135958-4709a4d204d1/go.mod h1:q1e9hKQikLZvY8ZOQVJde30xFxvavwhp2ytu8InedFg=
+github.com/mananbatraa/distributed-cache v0.0.0-20261225191603-1e7cd91bd6bc h1:nkD3GgzCS1vrxri6QiT2RHTwc7mZXL9xoJGmMM0WRP4=
+github.com/mananbatraa/distributed-cache v0.0.0-20261225191603-1e7cd91bd6bc/go.mod h1:q1e9hKQikLZvY8ZOQVJde30xFxvavwhp2ytu8InedFg=
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 h1:C3w9PqII01/Oq1c1nUAm88MOHcQC9l5mIlSMApZMrHA=
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822/go.mod h1:+n7T8mK8HuQTcFwEeznm/DIxMOiR9yIdICNftLE1DvQ=
 github.com/prometheus/client_golang v1.25.0 h1:cDtW1TcFsMi1RJc8khwCKB4VhzwV04aKqbYtNOXuiK0=

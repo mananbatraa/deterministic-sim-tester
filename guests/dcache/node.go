@@ -78,6 +78,7 @@ func serve(bug string) error {
 		return err
 	}
 	go watch(n)
+	go leave(n)
 	l, err := guest.Listen("tcp", port)
 	if err != nil {
 		return err
@@ -85,6 +86,18 @@ func serve(bug string) error {
 	return relay.Serve(l, time.Second, func(ctx context.Context) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", n.Addr())
 	})
+}
+
+// leave does what cmd/dcache does after SIGTERM.
+func leave(n *node.Node) {
+	<-guest.Terminated()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := n.Shutdown(ctx); err != nil {
+		// cmd/dcache ends with an error, too. That is allowed, so it is not one of the run.
+		log.Printf("shutdown: %v", err)
+	}
+	os.Exit(0)
 }
 
 // watch reports the state of the node again and again.

@@ -4,11 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
+	"reflect"
 	"slices"
 	"strconv"
 	"time"
 
 	"github.com/mananbatraa/deterministic-sim-tester/history"
+	"github.com/mananbatraa/deterministic-sim-tester/sim/net"
 	"github.com/mananbatraa/deterministic-sim-tester/targets/dcache/report"
 )
 
@@ -38,8 +41,10 @@ type rules struct {
 
 	crashes  []time.Duration
 	troubles []span // of the network, and paused nodes
+	cuts     []span // the same without links that are only a little slow: see harmless
 
 	failovers int
+	shutdowns int // that were completed
 }
 
 func newRules(layout []report.Member) *rules {
@@ -58,14 +63,37 @@ func (r *rules) down(name string, now time.Duration) {
 	maps.DeleteFunc(r.missing, func(_ string, m missing) bool { return m.asked[name] })
 }
 
+// left notes that a node has ended as it should: after it has handed over what it had. It may have been the last one with
+// one of the missing keys, but that is no excuse.
+func (r *rules) left(name string) {
+	r.shutdowns++
+	delete(r.latest, name)
+	for _, m := range r.missing { //dst:allow the order does not matter
+		delete(m.asked, name)
+	}
+}
+
 // trouble notes that something other than a crash is going wrong. step is the longest time between two calls
 // that still belong together.
-func (r *rules) trouble(now, step time.Duration) {
-	if n := len(r.troubles); n > 0 && now-r.troubles[n-1].to <= step {
-		r.troubles[n-1].to = now
-		return
+func (r *rules) trouble(now, step time.Duration) { r.troubles = extend(r.troubles, now, step) }
+
+// cut notes that the nodes may not be able to talk to each other at all. It is trouble, too.
+func (r *rules) cut(now, step time.Duration) { r.cuts = extend(r.cuts, now, step) }
+
+func extend(spans []span, now, step time.Duration) []span {
+	if n := len(spans); n > 0 && now-spans[n-1].to <= step {
+		spans[n-1].to = now
+		return spans
 	}
-	r.troubles = append(r.troubles, span{now, now})
+	return append(spans, span{now, now})
+}
+
+// harmless reports whether a fault only delays packets, and by so little that nobody gives up waiting for an answer: that
+// takes a second, and a request to a new address needs four packets.
+func harmless(f *net.Fault) bool {
+	rest := *f
+	rest.Name, rest.Links, rest.Everywhere, rest.Delay, rest.Jitter = "", nil, false, 0, 0
+	return reflect.ValueOf(rest).IsZero() && f.Delay+f.Jitter <= 200*time.Millisecond
 }
 
 func (r *rules) shardOf(name string) string {
@@ -230,8 +258,13 @@ func (r *rules) replicated(wall int64) error {
 }
 
 // calm reports whether nothing but crashes happened in a time.
-func (r *rules) calm(from, to time.Duration) bool {
-	return !slices.ContainsFunc(r.troubles, func(s span) bool { return s.from <= to && s.to >= from })
+func (r *rules) calm(from, to time.Duration) bool { return free(r.troubles, from, to) }
+
+// connected reports whether all nodes were running and could talk to each other in a time, or were down.
+func (r *rules) connected(from, to time.Duration) bool { return free(r.cuts, from, to) }
+
+func free(spans []span, from, to time.Duration) bool {
+	return !slices.ContainsFunc(spans, func(s span) bool { return s.from <= to && s.to >= from })
 }
 
 // steady reports whether no node crashed in a time.
@@ -251,6 +284,7 @@ const (
 	// repeated is how long a write must have taken if the client has given up an attempt, which can
 	// still be carried out later.
 	repeated = 400 * time.Millisecond
+	forever  = time.Duration(math.MaxInt64)
 )
 
 // overwritten looks for a read that returns a value although a newer one had been confirmed before. distributed-cache
@@ -286,6 +320,25 @@ func (r *rules) overwritten(h history.History) error {
 			if r.steady(w.Invoke.At, w.Return.At+lag) {
 				return fmt.Errorf("%v returned an old value, which %v had replaced", read, w)
 			}
+		}
+	}
+	return nil
+}
+
+// vanished looks for a key that is gone although its write was confirmed, nobody has deleted it, and nothing has happened
+// to the cluster since but shutdowns, in which a node hands over what it has. The nodes have no memory limit.
+func (r *rules) vanished(h history.History) error {
+	for i := range h {
+		w := &h[i]
+		key, _ := report.Key(w.Call.Key)
+		if w.Call.Do != history.Write || w.Outcome != history.OK || report.KindOf(key) != report.Once {
+			continue
+		}
+		if !r.connected(w.Invoke.At-aftermath, forever) || !r.steady(w.Invoke.At, forever) {
+			continue
+		}
+		if !slices.ContainsFunc(r.layout, func(m report.Member) bool { return r.latest[m.Name] != nil && has(r.latest[m.Name].Items, key) }) {
+			return fmt.Errorf("%v was confirmed, but no node has it any more", w)
 		}
 	}
 	return nil

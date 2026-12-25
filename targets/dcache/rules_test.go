@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/mananbatraa/deterministic-sim-tester/history"
+	"github.com/mananbatraa/deterministic-sim-tester/sim/net"
 	"github.com/mananbatraa/deterministic-sim-tester/targets/dcache/report"
 )
 
@@ -82,6 +83,13 @@ func TestLastCopy(t *testing.T) {
 			observe(t, r, "x", 300*ms, rep("primary"))
 			observe(t, r, "z", 300*ms, rep("primary"))
 		}, "y had the last copy"},
+		{"the one that got it has shut down and kept it for itself", func(r *rules) {
+			observe(t, r, "y", 200*ms, rep("replica"))
+			observe(t, r, "x", 210*ms, rep("primary"))
+			r.left("z")
+			observe(t, r, "y", 300*ms, rep("replica"))
+			observe(t, r, "x", 310*ms, rep("primary"))
+		}, "x had the last copy of once.1"},
 		{"both have crashed", func(r *rules) {
 			r.down("x", 150*ms)
 			r.down("y", 160*ms)
@@ -270,5 +278,70 @@ func TestFailoversAreCounted(t *testing.T) {
 	observe(t, r, "y", 0, rep("primary")) // has started as one
 	if r.failovers != 2 {
 		t.Errorf("%d failovers, want 2", r.failovers)
+	}
+}
+
+// Nothing but shutdowns since a write: then the key must be somewhere.
+func TestVanished(t *testing.T) {
+	const s = time.Second
+	w := op(history.Write, "once.1", "a", 20*s, 20*s+ms)
+	unknown := w
+	unknown.Outcome = history.Info
+	for _, tt := range []struct {
+		name string
+		h    history.History
+		do   func(r *rules)
+		want string
+	}{
+		{"nobody has it", history.History{w}, nil, "no node has it any more"},
+		{"also if recorded during trouble", history.History{op(history.Write, "?once.1", "a", 20*s, 21*s)}, nil, "no node has it any more"},
+		{"after shutdowns", history.History{w}, func(r *rules) { r.left("x"); r.left("y") }, "no node has it any more"},
+		{"with slow links", history.History{w}, func(r *rules) { r.trouble(20*s, 0) }, "no node has it any more"},
+		{"a node has it", history.History{w}, func(r *rules) { observe(t, r, "z", 22*s, rep("primary", "once.1")) }, ""},
+		{"nobody knows whether it was written", history.History{unknown}, nil, ""},
+		{"a key that others delete", history.History{op(history.Write, "hot.1", "a", 20*s, 21*s)}, nil, ""},
+		{"a key that expires", history.History{op(history.Write, "brief.1", "a", 20*s, 21*s)}, nil, ""},
+		{"it was only read", history.History{op(history.Read, "once.1", "a", 20*s, 21*s)}, nil, ""},
+		{"a crash since", history.History{w}, func(r *rules) { r.down("x", 30*s) }, ""},
+		{"a crash before", history.History{w}, func(r *rules) { r.down("x", 19*s) }, "no node has it any more"},
+		{"a partition since", history.History{w}, func(r *rules) { r.cut(30*s, 0) }, ""},
+		{"a partition not long before", history.History{w}, func(r *rules) { r.cut(9*s, 0) }, ""},
+		{"a partition long before", history.History{w}, func(r *rules) { r.cut(7*s, 0) }, "no node has it any more"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newRules(small)
+			if tt.do != nil {
+				tt.do(r)
+			}
+			wantError(t, r.vanished(tt.h), tt.want)
+		})
+	}
+}
+
+func TestHarmless(t *testing.T) {
+	links := []net.Link{{From: 0, To: 1}}
+	for _, tt := range []struct {
+		name  string
+		fault net.Fault
+		want  bool
+	}{
+		{"a little slow", net.Fault{Name: "slow", Links: links, Delay: 150 * ms, Jitter: 50 * ms}, true},
+		{"everywhere", net.Fault{Everywhere: true, Delay: 200 * ms}, true},
+		{"too slow", net.Fault{Links: links, Delay: 150 * ms, Jitter: 51 * ms}, false},
+		{"cut", net.Cut("cut", links), false},
+		{"slow and lossy", net.Fault{Links: links, Delay: ms, Loss: 0.1}, false},
+	} {
+		if got := harmless(&tt.fault); got != tt.want {
+			t.Errorf("%s: harmless = %v", tt.name, got)
+		}
+	}
+}
+
+func TestShutdownsAreCounted(t *testing.T) {
+	r := newRules(small)
+	observe(t, r, "x", 0, rep("primary"))
+	r.left("x")
+	if r.shutdowns != 1 || r.latest["x"] != nil || len(r.crashes) != 0 {
+		t.Errorf("%d shutdowns, %d crashes, last report %v", r.shutdowns, len(r.crashes), r.latest["x"])
 	}
 }

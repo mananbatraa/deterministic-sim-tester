@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/mananbatraa/deterministic-sim-tester/fault"
@@ -33,8 +34,9 @@ const (
 	healed = 8 * time.Second
 	// quiet is when the clients pause.
 	quiet = healed + time.Second
-	// settled is when the cluster must be whole again, and when the clients go on. Nodes that have lost each other meet again at the next contact with
-	// a seed, which is every 5 s, and a replica can wait another 5 s before it calls its primary again.
+	// settled is when the cluster must be whole again, and when the clients go on. Nodes that have lost each other
+	// meet again at the next contact with a seed, which is every 5 s, and a replica can wait another 5 s before it
+	// calls its primary again.
 	settled = healed + 13*time.Second
 	// end is when the clients stop, and done when the replicas must have everything.
 	end  = settled + 2*time.Second
@@ -51,6 +53,7 @@ const (
 	noOldValue = "a replaced value does not come back"
 	noExpired  = "expired values are gone"
 	noInvented = "values were written"
+	handedOver = "a shutdown loses nothing"
 )
 
 // bugs are the planted mistakes, and those that were found. The programs know them by the same names.
@@ -60,12 +63,13 @@ var bugs = []target.Bug{
 	{Name: report.Evicts, About: "nodes have too little memory for their keys"},
 	{Name: report.HastyDetector, About: "nodes that were silent for 600 ms are declared dead"},
 	{Name: report.Published, About: "distributed-cache before the mistakes in docs/findings.md were fixed"},
+	{Name: report.Restarts, About: "the same before those were fixed that lose data in planned restarts"},
 }
 
 // kinds are the faults that distributed-cache is made for. It has no disk, and it needs clocks that agree.
 var kinds = []fault.Kind{
 	fault.Partition, fault.OneWay, fault.SlowLinks, fault.Loss, fault.Duplication, fault.Reordering,
-	fault.Crash, fault.Pause,
+	fault.Crash, fault.Shutdown, fault.Pause,
 }
 
 // Target returns a cluster of five nodes and three clients.
@@ -97,8 +101,8 @@ func config() (sim.Config, error) {
 func setup(bug string) target.Setup {
 	return func(s *sim.Sim, gate *target.Gate) (target.Instance, error) {
 		program := "dcache"
-		if bug == report.Published {
-			program = "dcache@published"
+		if bug == report.Published || bug == report.Restarts {
+			program += "@" + bug // see the module files in guests/dcache
 		}
 		module, err := guests.Load(program)
 		if err != nil {
@@ -149,7 +153,7 @@ func setup(bug string) target.Setup {
 		checks.Settles(replicas, end, time.Second, func() error { return r.replicated(epoch + s.Now().Milliseconds()) })
 		checks.Always(lastCopy, func() error { return r.lost })
 		judgements := map[string]error{}
-		for _, name := range []string{noOldValue, noExpired, noInvented} {
+		for _, name := range []string{noOldValue, noExpired, noInvented, handedOver} {
 			checks.Always(name, func() error { return judgements[name] })
 		}
 		s.At(done-time.Millisecond, "judge", func() {
@@ -157,6 +161,7 @@ func setup(bug string) target.Setup {
 			judgements[noOldValue] = r.overwritten(h)
 			judgements[noExpired] = r.expired(h)
 			judgements[noInvented] = invented(h)
+			judgements[handedOver] = r.vanished(h)
 		})
 		s.At(done, "done", s.Stop)
 
@@ -170,6 +175,7 @@ func setup(bug string) target.Setup {
 				}
 				return append(target.CountOps(rec),
 					target.Counter{Name: "failovers", Value: r.failovers},
+					target.Counter{Name: "shutdowns completed", Value: r.shutdowns},
 					target.Counter{Name: "restarts", Value: int(s.Stats().Boots) - len(s.Nodes())},
 					target.Counter{Name: "keys on all nodes of a shard", Value: migrated},
 				)
@@ -183,17 +189,30 @@ func follow(s *sim.Sim, nodes []sim.NodeID, r *rules) {
 	up := make([]bool, len(nodes))
 	network, _ := s.Network().(*net.Network) // see config
 	s.AfterEvent("trouble", func() error {
-		trouble := len(network.ActiveFaults()) > 0
+		faults := network.InForce()
+		trouble := len(faults) > 0
+		cut := slices.ContainsFunc(faults, func(f net.Fault) bool { return !harmless(&f) })
 		for i, id := range nodes {
-			now := s.Status(id) != sim.StatusDown
-			if up[i] && !now {
+			// One event can kill a node and restart it, which then boots in the next one.
+			now, ended := s.Status(id) == sim.StatusUp, false
+			if g, ok := s.Node(id).(*wasm.Guest); ok && now {
+				_, ended = g.Exited()
+				now = !ended
+			}
+			switch {
+			case up[i] && ended:
+				r.left(s.Name(id))
+			case up[i] && !now:
 				r.down(s.Name(id), s.Now())
 			}
 			up[i] = now
-			trouble = trouble || s.Paused(id)
+			trouble, cut = trouble || s.Paused(id), cut || s.Paused(id)
 		}
 		if trouble {
 			r.trouble(s.Now(), 10*time.Millisecond)
+		}
+		if cut {
+			r.cut(s.Now(), 10*time.Millisecond)
 		}
 		return nil
 	})

@@ -6,7 +6,7 @@ go 1.26.0
 
 require (
 	github.com/mananbatraa/deterministic-sim-tester v0.0.0
-	github.com/mananbatraa/distributed-cache v0.0.0-20261225135958-4709a4d204d1
+	github.com/mananbatraa/distributed-cache v0.0.0-20261225191603-1e7cd91bd6bc
 )
 
 require (

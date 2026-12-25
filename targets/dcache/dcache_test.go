@@ -75,7 +75,7 @@ func TestCorrectClusterPasses(t *testing.T) {
 	// A test that never reaches the interesting states proves nothing.
 	n := int(seeds)
 	for name, atLeast := range map[string]int{
-		"operations answered": 150 * n, "operations unknown": n, "failovers": n / 10, "restarts": n / 2, "keys on all nodes of a shard": 10 * n,
+		"operations answered": 150 * n, "operations unknown": n, "failovers": n / 10, "shutdowns completed": n / 4, "restarts": n / 2, "keys on all nodes of a shard": 10 * n,
 	} {
 		if counts[name] < atLeast {
 			t.Errorf("too quiet: %d %s", counts[name], name)
@@ -103,6 +103,7 @@ func TestFindsEveryBug(t *testing.T) {
 		report.Evicts:        {lastCopy, target.OracleLinearizability},
 		report.HastyDetector: {lastCopy, noOldValue, oneCluster, replicas, target.OracleLinearizability},
 		report.Published:     {lastCopy, noOldValue, oneCluster, replicas},
+		report.Restarts:      {lastCopy, noOldValue, handedOver},
 	}
 	for _, bug := range bugs {
 		t.Run(bug.Name, func(t *testing.T) {
