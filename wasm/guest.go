@@ -30,9 +30,9 @@ const (
 	// DefaultMaxCalls bounds the host calls between two sleeps if Config sets no
 	// limit.
 	DefaultMaxCalls = 1_000_000
-	// DefaultTimeout bounds the real time between two sleeps if Config sets no
-	// limit.
-	DefaultTimeout = time.Minute
+	// DefaultMaxSteps bounds the steps between two sleeps if Config sets no limit. That is
+	// a few seconds of work.
+	DefaultMaxSteps = 2_000_000_000
 )
 
 const (
@@ -101,19 +101,17 @@ type Config struct {
 	// A program that needs more is taken to spin, which fails the run
 	// (sim.FailLivelock). Zero means DefaultMaxCalls.
 	MaxCalls uint64
-	// Timeout is how much real time the program may take without going to sleep. It
-	// stops loops that do not even call the host. As it depends on the machine, it
-	// is no verdict: the run ends with sim.FailAborted. Zero means DefaultTimeout.
-	Timeout time.Duration
+	// MaxSteps is how many steps the program may compute without going to sleep. It stops
+	// loops that do not even call the host, which fails the run in the same way. A step is one
+	// round of a loop or one call of a function that calls others, so that the limit does
+	// not depend on the machine. Zero means DefaultMaxSteps.
+	MaxSteps uint64
 }
 
 // New returns a factory that starts the program at every boot of a node.
 func New(cfg Config) (sim.Factory, error) {
 	if cfg.Module == nil {
 		return nil, errors.New("wasm: Config.Module is missing")
-	}
-	if cfg.Timeout < 0 {
-		return nil, fmt.Errorf("wasm: Config.Timeout is negative: %v", cfg.Timeout)
 	}
 	for _, s := range append(append([]string{}, cfg.Args...), cfg.Env...) {
 		if strings.ContainsRune(s, 0) {
@@ -132,8 +130,8 @@ func New(cfg Config) (sim.Factory, error) {
 	if cfg.MaxCalls == 0 {
 		cfg.MaxCalls = DefaultMaxCalls
 	}
-	if cfg.Timeout == 0 {
-		cfg.Timeout = DefaultTimeout
+	if cfg.MaxSteps == 0 {
+		cfg.MaxSteps = DefaultMaxSteps
 	}
 	return func(sim.NodeID) sim.Node {
 		g := &Guest{cfg: cfg}
@@ -173,12 +171,11 @@ type Guest struct {
 	next    func() (parked, bool)
 	stop    func()
 	yield   func(parked) bool
-	life    context.Context // ends when the program is to stop computing
-	cancel  context.CancelFunc
 	mod     api.Module
-	running bool // the program has control
-	closing bool // the node is gone, or the run is over
-	ended   bool // the program has ended
+	steps   api.MutableGlobal // how many the program has left
+	running bool              // the program has control
+	closing bool              // the node is gone, or the run is over
+	ended   bool              // the program has ended
 
 	parked parked
 	timer  sim.TimerID // zero if none is armed
@@ -234,7 +231,6 @@ func (g *Guest) Calls() uint64 { return g.calls }
 
 // Start starts the program and lets it run until it first goes to sleep.
 func (g *Guest) Start(ctx sim.Context) {
-	g.life, g.cancel = context.WithCancel(context.Background())
 	g.next, g.stop = iter.Pull(g.run)
 	g.resume(ctx)
 }
@@ -299,17 +295,17 @@ func (g *Guest) Close() {
 		return // the next host call ends it
 	}
 	g.stop()
-	g.cancel()
 }
 
 // resume gives control to the program until it sleeps or ends.
 func (g *Guest) resume(ctx sim.Context) {
 	g.ctx, g.burst, g.parked = ctx, 0, parked{}
-	watchdog := time.AfterFunc(g.cfg.Timeout, g.cancel) //dst:allow only stops an endless loop, and the run is then void
+	if g.steps != nil {
+		g.steps.Set(g.cfg.MaxSteps)
+	}
 	g.running = true
 	p, alive := g.next()
 	g.running = false
-	watchdog.Stop()
 
 	if alive {
 		g.parked = p
@@ -319,7 +315,6 @@ func (g *Guest) resume(ctx sim.Context) {
 		}
 	} else {
 		g.ended = true
-		g.cancel()
 		g.finish() // without effect if the node has crashed
 		for i := 0; i < len(g.ext) && g.exited && !g.closing; i++ {
 			g.ext[i].Exited(ctx)
@@ -329,15 +324,18 @@ func (g *Guest) resume(ctx sim.Context) {
 }
 
 // trace records what the program did since it last slept. The digest covers all of its
-// host calls, so that two runs that differ are told apart at once.
+// host calls and the number of steps, so that two runs that differ are told apart at once.
 func (g *Guest) trace(what string) {
+	if g.steps != nil {
+		g.digest.uint64(g.steps.Get())
+	}
 	sim.DeviceOf(g.ctx).Trace(trace.KindGuest, "", g.calls, uint64(g.digest), what)
 }
 
 // run is the body of the coroutine.
 func (g *Guest) run(yield func(parked) bool) {
 	g.yield = yield
-	ctx := context.WithValue(g.life, guestKey{}, g)
+	ctx := context.WithValue(context.Background(), guestKey{}, g)
 	ctx = experimental.WithMemoryAllocator(ctx, experimental.MemoryAllocatorFunc(allocate))
 	// The empty name allows any number of instances.
 	cfg := wazero.NewModuleConfig().WithName("").WithStartFunctions()
@@ -347,6 +345,8 @@ func (g *Guest) run(yield func(parked) bool) {
 		return
 	}
 	g.mod = mod
+	g.steps = mod.ExportedGlobal(stepsGlobal).(api.MutableGlobal) // see meter
+	g.steps.Set(g.cfg.MaxSteps)
 	_, g.err = mod.ExportedFunction(startFunction).Call(ctx)
 	if g.err == nil {
 		g.exited = true // _start returned, which no Go program does
@@ -366,7 +366,7 @@ func (g *Guest) park(p parked) {
 // unwind leaves the program from within a host call. It does not return.
 func (g *Guest) unwind() {
 	const code = 1 // nobody looks at it
-	_ = g.mod.CloseWithExitCode(g.life, code)
+	_ = g.mod.CloseWithExitCode(context.Background(), code)
 	panic(sys.NewExitError(code))
 }
 
@@ -407,17 +407,16 @@ func (g *Guest) finish() {
 		}
 	}
 	f := g.failure
-	var stopped *sys.ExitError
 	switch {
 	case f != nil:
 		g.trace("was stopped")
 	case g.exited:
 		g.trace(fmt.Sprintf("exited with code %d", int32(g.code)))
 		f = g.judgeExit()
-	case errors.As(g.err, &stopped):
+	case g.steps.Get() == 0:
 		f = &sim.Failure{
-			Kind: sim.FailAborted, Err: g.err,
-			Msg: fmt.Sprintf("the program computed for more than %v of real time without going to sleep; it may be in an endless loop", g.cfg.Timeout),
+			Kind: sim.FailLivelock, Err: g.err, Stack: g.err.Error(),
+			Msg: fmt.Sprintf("the program computed %d steps without going to sleep; it may be in an endless loop", g.cfg.MaxSteps),
 		}
 	default: // a trap, or a panic in a function of the harness
 		first, _, _ := strings.Cut(g.err.Error(), "\n")

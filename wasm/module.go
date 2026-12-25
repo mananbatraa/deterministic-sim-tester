@@ -61,8 +61,11 @@ func Compile(binary []byte, o Options) (_ *Module, err error) {
 	if o.Interpret {
 		cfg = wazero.NewRuntimeConfigInterpreter()
 	}
-	// Without WithCloseOnContextDone nothing could stop an endless loop.
-	cfg = cfg.WithCloseOnContextDone(true).WithMemoryLimitPages(uint32(limit / pageSize))
+	cfg = cfg.WithMemoryLimitPages(uint32(limit / pageSize))
+	metered, err := meter(binary) // or nothing could stop an endless loop
+	if err != nil {
+		return nil, fmt.Errorf("wasm: compile: %w", err)
+	}
 
 	m := &Module{}
 	defer func() {
@@ -77,7 +80,7 @@ func Compile(binary []byte, o Options) (_ *Module, err error) {
 		cfg = cfg.WithCompilationCache(m.cache)
 	}
 	m.runtime = wazero.NewRuntimeWithConfig(ctx, cfg)
-	if m.code, err = m.runtime.CompileModule(ctx, binary); err != nil {
+	if m.code, err = m.runtime.CompileModule(ctx, metered); err != nil {
 		return nil, fmt.Errorf("wasm: compile: %w", err)
 	}
 	sum := sha256.Sum256(binary)

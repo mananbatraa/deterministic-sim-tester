@@ -285,26 +285,34 @@ func TestFailures(t *testing.T) {
 	}
 }
 
-// What the program computes without a host call cannot be counted, only timed. Real
-// time must not decide about the system under test.
-func TestAnEndlessLoopIsNoVerdict(t *testing.T) {
-	// Long enough to start the program on a busy machine with the race detector.
-	w := start(t, sim.Config{}, wasm.Config{Timeout: 3 * time.Second}, "loop")
-	f := w.Run().Failure
-	if f == nil || f.Kind != sim.FailAborted || f.At != time.Second || !strings.Contains(f.Msg, "3s of real time") {
-		t.Fatal(f)
+// A loop that never calls the host is stopped by the count of its steps, at the same place on every machine.
+func TestAnEndlessLoopIsALivelock(t *testing.T) {
+	var hashes []trace.Hash
+	for range 2 {
+		w := start(t, sim.Config{}, wasm.Config{MaxSteps: 5_000_000}, "loop")
+		res := w.Run()
+		f := res.Failure
+		if f == nil || f.Kind != sim.FailLivelock || f.At != time.Second || !strings.Contains(f.Msg, "5000000 steps") || !strings.Contains(f.Stack, "stack trace") {
+			t.Fatal(f)
+		}
+		hashes = append(hashes, res.Hash)
+	}
+	if hashes[0] != hashes[1] {
+		t.Error("it was not stopped at the same place")
 	}
 }
 
-// The limit on real time is for one burst of work and not for the whole life.
-func TestTimeoutStartsAgainAfterEverySleep(t *testing.T) {
-	const timeout = 2 * time.Second
-	w := start(t, sim.Config{MaxTime: 3 * time.Second}, wasm.Config{Timeout: timeout}, "forever")
-	for at := range 3 {
-		w.At(time.Duration(at)*time.Second+time.Millisecond, "take real time", func() { time.Sleep(timeout / 2) })
-	}
+// The limit is for one burst of work and not for the whole life: twice as much work is done in
+// a hundred bursts.
+func TestStepsStartAgainAfterEverySleep(t *testing.T) {
+	const steps = 400_000 // about 20 times what the start of a program takes
+	w := start(t, sim.Config{MaxTime: 10_000 * time.Second}, wasm.Config{MaxSteps: steps}, "forever")
 	if res := w.Run(); res.Failure != nil {
 		t.Fatal(res.Failure)
+	}
+	w = start(t, sim.Config{MaxTime: 10_000 * time.Second}, wasm.Config{MaxSteps: 100}, "forever")
+	if f := w.Run().Failure; f == nil || f.Kind != sim.FailLivelock || f.At != 0 {
+		t.Errorf("100 steps are enough to start a program: %v", f)
 	}
 }
 
@@ -589,7 +597,7 @@ func TestCloseFreesThePrograms(t *testing.T) {
 func TestNewChecksItsConfig(t *testing.T) {
 	m := module(t)
 	for _, cfg := range []wasm.Config{
-		{}, {Module: m, Timeout: -1}, {Module: m, Args: []string{"a\x00"}}, {Module: m, Env: []string{"A=\x00"}},
+		{}, {Module: m, Args: []string{"a\x00"}}, {Module: m, Env: []string{"A=\x00"}},
 	} {
 		if _, err := wasm.New(cfg); err == nil {
 			t.Errorf("%+v was accepted", cfg)
