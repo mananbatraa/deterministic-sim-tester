@@ -15,7 +15,9 @@ import (
 
 const (
 	healed = 10 * time.Second
-	end    = 15 * time.Second
+	// end is when the clients stop. A burst of loss in net.Hostile lasts for a number of packets, and a client that gets no
+	// answer sends only seven in a second. With 5 s, one of 7,000 seeds had a burst that was longer.
+	end = 20 * time.Second
 )
 
 // Target returns a server and three clients under random faults.

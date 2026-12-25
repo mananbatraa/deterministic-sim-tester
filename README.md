@@ -74,7 +74,7 @@ within 1000 seeds:
 | | the fence learns from writes, but not from reads | 0.2% |
 | | the storage forgets the fence in a crash | 0.3% |
 | | the lock service hands out tokens again after a crash | 59% |
-| [`register`](targets/register/register.go): one server and its clients | four server bugs, one mistake of the test | 3% to 96% |
+| [`register`](targets/register/register.go): one server and its clients | four server bugs, one mistake of the test | 3% to over 99% |
 | [`wal`](targets/wal/wal.go): a write-ahead log on a bad disk | six storage bugs | 7% to 82% |
 | [`pool`](targets/pool/target.go): real Go code, goroutines that share connections | five bugs with timeouts and full pools | 13% to 99% |
 | [`httpkv`](targets/httpkv/target.go): a real `net/http` server and its clients | seven bugs with syncs, torn logs, repeated requests and partial reads | 1% to 98% |
@@ -94,9 +94,9 @@ writes before it stores them:
 
 ```
 $ dst shrink repros/register-write-behind-9.json
-  before: 9 faults in 9 places, random rare paths, 214 operations
+  before: 9 faults in 9 places, random rare paths, 294 operations
   after:  1 fault in 1 place, 3 operations
-  923 runs, nothing can be left out any more
+  911 runs, nothing can be left out any more
 ...
 faults:
   190ms to the end: crash (n0)
@@ -120,8 +120,8 @@ bug, before and after:
 | `election`: count twice, stale vote, forget own vote | 31, 24, 31 → none (one rare path) | |
 | `lease`: no fencing | 58 → none (one rare path) | 70 → 3 |
 | `lease`: fence writes, forget fence, forget token | 43, 29, 58 → 1 each | 74, 97, 12 → 5, 11, 2 |
-| `register`: write-behind, forget sessions, timeout is failure | 9, 19, 14 → 1 each | 214, 222, 191 → 3, 1, 5 |
-| `register`: no dedup, cached reads | 9, 16 → none | 316, 222 → 1, 3 |
+| `register`: write-behind, forget sessions, timeout is failure | 9, 19, 14 → 1 each | 294, 328, 295 → 3, 1, 5 |
+| `register`: no dedup, cached reads | 9, 9 → none | 425, 421 → 1, 3 |
 | `wal`: no dir sync | 12 → none | 119 → 1 |
 | `wal`: ack before sync, retry sync, trust cache, keep partial | 11, 10, 10, 12 → 1 each | 117, 117, 117, 119 → 1, 2, 2, 3 |
 | `wal`: no checksum | 11 → 2 | 117 → 1 |
@@ -293,10 +293,10 @@ million operations per second when a history is easy, and many timeouts at once,
 which is what fault injection produces and what makes the problem hard.
 
 [`targets/register`](targets/register/register.go) uses it: three clients and a
-server under generated faults. The correct server passes 300 seeds with 61,000
-operations, of which 4,200 timed out. Each planted bug is found: carrying out repeated
-requests twice (96% of the seeds), answering before storing (10%), reading from a stale
-cache (8%), and forgetting after a crash which requests were done (3%). The fifth is a mistake of the test itself, which
+server under generated faults. The correct server passes 300 seeds with 91,000
+operations, of which 4,400 timed out. Each planted bug is found: carrying out repeated
+requests twice (over 99% of the seeds), answering before storing (12%), reading from a stale
+cache (12%), and forgetting after a crash which requests were done (3%). The fifth is a mistake of the test itself, which
 records a timeout as a failure and so blames a correct server.
 
 [`targets/pingpong`](targets/pingpong/pingpong.go) is the tutorial protocol:
