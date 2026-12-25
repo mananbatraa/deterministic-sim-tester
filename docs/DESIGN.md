@@ -413,10 +413,15 @@ in a program that uses connections, a deadlock has to be found by a check for pr
 | panic, fatal error of the runtime, trap | `panic`, with the stack trace of the program |
 | all goroutines blocked for good | `deadlock`. A program that waits for the inbox is idle, not deadlocked |
 | too many host calls without sleeping | `livelock`. The Go runtime looks at the clock whenever it switches goroutines, so a loop with `Gosched` is counted |
-| computing for a minute of real time without sleeping | `aborted`, which `target` reports as an error and never as a verdict, because it depends on the machine |
+| two billion rounds of loops without sleeping (`Config.MaxSteps`) | `livelock`, too |
 
-**Determinism check.** Whenever the program sleeps, the trace gets a `guest` event with a digest of all its host calls and
-of what they answered. Two runs that differ in anything are told apart there, even if the program prints
+**Counting steps.** A program that computes forever never gives control back. A limit in seconds would make the verdict depend on the
+machine, and wazero's own way to interrupt a program takes about half of the time of a run. So `wasm` changes the program before it is
+compiled (`meter.go`): every loop counts down a global variable, and traps at zero. The engine sets it again whenever the program gets
+control. The same loop therefore ends after the same step on every machine, and the count is part of the digest below. The rewriter reads every instruction of a module, and refuses one that it does not know instead of guessing.
+
+**Determinism check.** Whenever the program sleeps, the trace gets a `guest` event with a digest of all its host calls, of what they
+answered, and of the steps it took. Two runs that differ in anything are told apart there, even if the program prints
 nothing. Machine code and wazero's interpreter give the same trace, and a test compares them.
 
 **Limits.** Goroutines switch only where they block, so data races and races that need preemption cannot
@@ -468,10 +473,33 @@ programs that were built before.
 | `targets/election` | Leader election by terms and votes, with four planted bugs, checked by invariants |
 | `targets/lease` | Lock service with leases, and storage with fencing tokens, with four planted bugs |
 | `targets` | The list of all targets |
-| `targets/raftkv` | Harness for raft-kv-store (wasm engine) |
+| `guests/raftkv`, `targets/raftkv` | The nodes and clients of raft-kv-store as programs, and the harness that checks them; see below |
+| `internal/slow` | Whether real programs run slowly in this build (race detector, 32 bits), so that tests do fewer runs |
 | `targets/dcache` | Harness for distributed-cache (wasm engine) |
 | `cmd/dst`, `internal/cli` | CLI: `list`, `run`, `sweep`, `replay`, `shrink`; to come: `view`, `bench` |
 | `viewer/` | React + TypeScript web viewer for traces |
+
+## Testing raft-kv-store (`targets/raftkv`)
+
+[raft-kv-store](https://github.com/mananbatraa/raft-kv-store) is an ordinary dependency in `go.mod`, and none of its code is changed: its Raft,
+write-ahead log, HTTP transport, server and client run as they are. What the harness needs is put around the interfaces that the project has anyway:
+
+| Part | What it does |
+|---|---|
+| `relay` | The transport dials with package `net`, which on wasm only has a loopback inside of the program. A relay accepts there and dials through the simulated network, like the sidecar of a service mesh |
+| `witness` | Wraps storage, transport and vote handler, and reports to the harness what a node has stored, what it votes and what it sends as a leader |
+| `mistake` | Plants six bugs at the same interfaces, for example a storage that confirms before it syncs |
+| `mend` | Opens the storage with a remedy for each mistake that the simulator has [found](findings.md) in the published version. The correct version of the target has all remedies, and each bug called `found-...` leaves one out |
+
+Clients see linearizability violated only when they look at the right time. So the harness also follows the logs of all nodes, from the reports, and compares them after every step
+with seven rules: one leader per term, one vote per node and term, logs that agree on an entry agree on all before it, a leader has every
+committed entry, committed entries never change, they are on the disks of a majority, and a node finds after a restart
+all that its storage had confirmed. An entry counts as committed when a leader says so, and the rules then follow it
+back through the terms of the entries before it. Where an entry comes from is always known, and the tests check that ("entries of unknown origin" is zero).
+
+A run has three nodes, three clients and 6 s of virtual time. The faults end after 3 s. Clocks drift by up to 4%, less than the 10% for which
+raft-kv-store promises its lease reads. After healing every client has 3 s to get an answer: a disk may need one for a sync that it has begun, then there is an election, and a
+client that has failed for a while waits up to half a second between attempts.
 
 ## Run lifecycle
 

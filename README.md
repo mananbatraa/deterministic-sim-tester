@@ -55,8 +55,8 @@ decided, which is never counted as a pass.
 
 ### What it finds
 
-The systems that come with it are small, and correct as far as 10,000 seeds each can
-tell (4,000 for `wal`). Every one except the tutorial also has versions with one mistake, all of which are found
+The systems that come with it are small, apart from the last one, and correct as far as 10,000 seeds each can
+tell (4,000 for `wal`, 1,500 for `raftkv`). Every one except the tutorial also has versions with one mistake, all of which are found
 within 1000 seeds:
 
 | Target | Planted bug | Seeds that find it |
@@ -78,6 +78,7 @@ within 1000 seeds:
 | [`wal`](targets/wal/wal.go): a write-ahead log on a bad disk | six storage bugs | 7% to 82% |
 | [`pool`](targets/pool/target.go): real Go code, goroutines that share connections | five bugs with timeouts and full pools | 13% to 99% |
 | [`httpkv`](targets/httpkv/target.go): a real `net/http` server and its clients | seven bugs with syncs, torn logs, repeated requests and partial reads | 1% to 98% |
+| [`raftkv`](targets/raftkv/target.go): [raft-kv-store](https://github.com/mananbatraa/raft-kv-store), a real Raft cluster | six bugs with votes, acknowledgements, leases, stale reads and sessions, and **three that were in it** ([findings](docs/findings.md)) | see below |
 
 The rare ones are the reason to run many seeds. `shared-tag`, for example, needs a client that gives up on a
 write after one replica has it, and then begins another write that does not see that replica.
@@ -306,7 +307,7 @@ second on one core of a cloud VM (`go test -bench . ./sim`).
 The same seed gives the same hash on amd64, arm64 and 32-bit x86; CI checks all
 three.
 
-Still to come: harnesses for two larger projects, and the viewer.
+Still to come: a harness for a second larger project, and the viewer.
 
 ## Running real Go programs
 
@@ -377,6 +378,23 @@ seed 62: FAIL linearizability at 1.614563998s: key-value store "x" is not linear
 ```
 
 One seed takes between a third and a whole second of processor time.
+
+### A Raft cluster that was not written for this
+
+[`targets/raftkv`](targets/raftkv/target.go) runs the published code of [raft-kv-store](https://github.com/mananbatraa/raft-kv-store) without a change: three nodes and
+three clients, each a program of its own, with its write-ahead log on a simulated disk and its HTTP transport on simulated TCP. The history of the clients must be
+linearizable, for all five kinds of reads that promise it, and seven rules of Raft are checked with every write to a disk and every message of a leader.
+
+It found three ways to lose data or a node in a power failure, described with their seeds in [docs/findings.md](docs/findings.md) and fixed in
+[raft-kv-store#1](https://github.com/mananbatraa/raft-kv-store/pull/1). The first one takes one crash in the first seconds of a new cluster:
+
+```
+$ dst sweep raftkv -bug found-dir-sync -stop-after 1
+seed 7: FAIL invariant: storage keeps what it has confirmed at 2.480828389s: ... after a restart the storage has term 0, vote "", a log from entry 0 of term 0 to entry 0 of term 0, ...
+```
+
+With remedies for these three, 1,500 seeds pass. The six planted bugs are found within the first 20 seeds, one of them with a partition that is given instead of drawn.
+A seed takes about three seconds of processor time.
 
 ## License
 

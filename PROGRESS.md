@@ -42,19 +42,20 @@ Handoff file between build runs. Read docs/DESIGN.md first.
 
 - Run 9 (Dec 24 23:50): milestone done. `sim/tcp`: reliable streams over `sim/net` (handshake, windows, retransmission, reassembly, half close, keep-alive, resets, random connection numbers). `wasm`: package `os` works on `sim.Disk` in `Config.Dir`; `Extension`s with channels of their own in the inbox (`Guest.PostOn`); `dst.buggify`. `wasm/bridge`: `Connections` and `Workload`. `guest`: `Listen`, `Dial`, `DialContext`, `Conn`, `Listener`, `Hostname`, `Pause`, `Begin`, `Buggify`; `Recv` has no error any more. `guest.Conn` passes `nettest.TestConn`, and `net/http` runs on it, also under faults. New target `httpkv` (server and clients are four real Go programs; seven planted bugs, all found within the first 80 seeds here; the correct server passes 150 seeds in the tests). `fault.Profile.Aftershocks`: a crash soon after a crash. Instances of programs reuse their memory (`wasm/memory.go`), which halved the time of the slow race tests. 501 tests pass, also under -race, lint clean; on 32-bit x86 the new native packages were run here and CI runs all. Files behave like those of the machine in 60 random sequences of 400 operations. 40 deliberate bugs were injected by hand: 19 survived at first, and all of them are caught now, most by the new packet-by-packet tests in `sim/tcp/script_test.go`.
 
-Nothing unfinished.
+- Run 10 (Dec 25 12:50): milestone done. New target `raftkv`: raft-kv-store at `023ab58`, unchanged, as three nodes and three clients (`guests/raftkv`, with `relay`, `witness`, `mistake` and `mend`). Seven rules of Raft are checked from reports at its storage, transport and vote interfaces, next to linearizability. Six planted bugs, all found; three real bugs found in its write-ahead log, described in docs/findings.md with shrunk runs, and fixed in raft-kv-store#1 (open; checked here with a temporary `replace`: 300 seeds without any remedy lose nothing, before 20 of 80 did). The correct version passes 1,500 fresh seeds, and 1,200 more with the earlier deadline. `wasm` counts steps (`meter.go`) instead of real time, which halves the time of a run and makes an endless loop a verdict. 527 tests pass, also under -race, lint clean; on 32-bit x86 CI runs them. 20 deliberate bugs were put into `safety.go`: 4 survived the unit tests, one of them got a test, and the others only change a counter or nothing.
 
-## Next (run 10)
+Nothing unfinished, apart from raft-kv-store#1, which waits for Manan.
 
-The harness for raft-kv-store: `guests/raftkv` and `targets/raftkv`. Changes to raft-kv-store itself only by pull request.
+## Next (run 11)
 
-- **One guest per Raft node**, built from the public package `raft` of github.com/mananbatraa/raft-kv-store as a dependency (check its go directive: go.mod here must stay at 1.25.0; if that is not possible, use a module of its own in `guests/raftkv` and teach `guests.Build` about it).
-- Transport: write a small one over `guest.DialContext` / `guest.Listen` if the one of the project insists on package `net` (which does not leave a guest). Storage: the real `FileStorage` with `Config.Dir: "/data"`. Its folder must be flat: subdirectories cannot be simulated, and the run ends with a message that says so.
-- Clients: `bridge.Workload` with `guest.Begin`, or native nodes; `lincheck.KV` as in `httpkv`. Give clients a random patience, and let them pause (100 ms in `httpkv`) before they try again: a client that repeats its lost write at once hides that it was lost.
-- Invariants of Raft: one leader per term, log matching, leader completeness, applied entries never change. The guests can report state with a host call of the harness (`Config.Calls`) that feeds `invariant.Fixed`.
-- Profile: 3 nodes, `MaxDown: 1`, `Aftershocks: 0.5`; first a sweep without faults, then with.
-- A suspicion to check first: `NewFileStorage` seems to replay the log and to use what it finds, without a sync, after the process was killed. That is the bug `trust-cache` of `httpkv`: `Kill`, then `Crash` before the next sync.
-- Then sweep, shrink what fails, and find out whether the harness or raft-kv-store is wrong before calling it a finding. Findings go to docs/findings.md (run 12).
+The harness for distributed-cache: `guests/dcache` and `targets/dcache`. Changes there only by pull request.
+
+- If raft-kv-store#1 is merged: `go get github.com/mananbatraa/raft-kv-store@main`. The three `found-...` bugs are then gone, so take them out of `targets/raftkv` together with `mend`, whose tests fail on purpose with a fixed version, and say in docs/findings.md which version has the fixes.
+- distributed-cache keeps everything under `internal/`, so another module cannot import it, and calls `net.Listen` / `net.Dialer` directly. Look at first: does the program itself compile with `GOOS=wasip1`, and could `relay` serve it as it is? Package `net` works inside of a guest as a loopback, so a relay in both directions may be all that is needed. A guest must be built from a package that may import `internal/`, that is, one in that repository: a small `cmd` or an exported package with listener and dialer hooks, by a pull request. `guests.Build` takes any import path, and `DST_GUESTS` names a folder of programs that were built elsewhere.
+- It needs go 1.26, and go.mod here says 1.25.0. If it has to be a dependency, give its guest a module of its own.
+- Decide first what it promises (replication, quorum, what a lost node may lose) before writing an oracle. A cache may forget; look for stale reads after an acknowledged write, for keys that come back after a delete, and for replicas that never agree again after healing.
+- Reuse from `raftkv`: `relay`, the way clients work (patience, pauses, `Aftershocks`), counters that show whether a run is too quiet, and `reduced()` with `internal/slow` for tests.
+- Then sweep, shrink, and add what is found to docs/findings.md. Run 12 is for the pull requests and minimal runs.
 
 ## Notes for runs
 
@@ -97,7 +98,12 @@ The harness for raft-kv-store: `guests/raftkv` and `targets/raftkv`. Changes to 
 - `sim/tcp` is also there for native nodes. Its timers have the tag `tcp.Tag`; pass every timer and message to the stack first.
 - A sync in a guest stops all goroutines until the disk is done (one thread). `File.Sync` in one goroutine and a race with another one cannot be found this way.
 - golang.org/x/net is pinned to v0.47.0, because later versions want go 1.26.
-- wazero's `WithCloseOnContextDone`, which ends programs that never sleep, costs about half of the time of a run of `httpkv` (948 ms against 430 ms). Run 14 could look for something cheaper.
+- `wasm/meter.go` reads all instructions that Go 1.25 to 1.27 emits. If a new Go fails with "unknown instruction", add it there. The hash of a module is still that of the original.
+- `raftkv` takes about 3 s of processor time per seed. Under the race detector and on 32 bits its tests do four seeds and look for no bugs; `DST_FULL=1` runs all, and a step of CI does that without the race detector.
+- The bug `uneven-timeouts` of `raftkv` is searched with a fixed partition (`aside`), because random plans almost never cut off the leader together with a client for long enough.
+- "entries of unknown origin" in the counters of `raftkv` must stay zero. If it does not, `safety.go` has lost track of a log, and the invariants are weaker than they look.
+- Liveness after healing: a sync that has begun before can take its full delay (0.8 s), then comes the election, then the longest pause of a client. `raftkv` allows 3 s; 2 s failed for one seed in about 2,000.
+- To try a fix in a dependency: copy this repository to a temporary folder, `go mod edit -replace`, build `dst` there and run it there, because it builds the guests from the folder it runs in.
 - `httpkv` takes 0.3 to 1 s of processor time per seed, about 100 times that of a native target. CI sweeps 150 seeds of it, and `shrink_test.go` shrinks only one of its bugs.
 - How rare bugs of `httpkv` were made findable: a long window between write and sync (group commit with 40 ms), clients that give up or wait before they repeat, and `Aftershocks`. More faults made it worse: the server was down or its disk was busy most of the time, and with 30 per kind the queue of slow syncs outlasted the healing.
 - After the last change to an engine package, run `go test ./internal/detlint` again. Run 9 did not, and CI failed because of an import of `sync` that needed a `//dst:allow` with a reason.
