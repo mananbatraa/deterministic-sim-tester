@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -163,16 +164,16 @@ func TestHandlerRefuses(t *testing.T) {
 }
 
 func TestClientGivesUp(t *testing.T) {
-	calls := 0
+	var calls atomic.Int32 // the last call can still be running when the client has given up
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
+		calls.Add(1)
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	c := &Client{HTTP: srv.Client(), Server: srv.URL, Name: "a", Retry: time.Millisecond}
-	if err := c.Put(ctx, "x", "1"); err == nil || calls < 2 {
-		t.Errorf("%v after %d calls", err, calls)
+	if err := c.Put(ctx, "x", "1"); err == nil || calls.Load() < 2 {
+		t.Errorf("%v after %d calls", err, calls.Load())
 	}
 }
