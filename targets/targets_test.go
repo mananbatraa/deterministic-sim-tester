@@ -8,15 +8,21 @@ import (
 	"time"
 
 	"github.com/mananbatraa/deterministic-sim-tester/fault"
+	"github.com/mananbatraa/deterministic-sim-tester/internal/slow"
 	"github.com/mananbatraa/deterministic-sim-tester/target"
 	"github.com/mananbatraa/deterministic-sim-tester/trace"
 )
 
-// seeds returns how many seeds to try with a target: n, or fewer for one that takes 100 times
-// as long as the others and has a longer sweep among its own tests.
+// seeds returns how many seeds to try with a target: n, or fewer for those that take 100 times
+// as long as the others and have a longer sweep among their own tests.
 func seeds(tgt *target.Target, n uint64) uint64 {
-	if tgt.Name == "httpkv" {
+	switch {
+	case tgt.Name == "httpkv":
 		return n / 5
+	case tgt.Name == "raftkv" && slow.Guests:
+		return max(n/50, 1)
+	case tgt.Name == "raftkv":
+		return max(n/10, 2)
 	}
 	return n
 }

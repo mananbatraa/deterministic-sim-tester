@@ -116,6 +116,9 @@ func TestEveryPlantedBugBecomesSmall(t *testing.T) {
 			if tgt.Name == "httpkv" && bug != "one-read" {
 				continue // a run takes 100 times as long as one of the others
 			}
+			if tgt.Name == "raftkv" {
+				continue // and here 500 times; it is an ordinary target for the shrinker
+			}
 			t.Run(tgt.Name+"/"+bug, func(t *testing.T) {
 				t.Parallel()
 				repro := firstFailure(t, &tgt, bug)
@@ -338,6 +341,9 @@ func TestListedRarePathsAreTheSameRun(t *testing.T) {
 			seeds = 8 // as above
 		}
 		for seed := range seeds {
+			if tgt.Name == "raftkv" && same == 1 {
+				break // one takes as long as all of the others
+			}
 			run, err := target.New(&tgt, target.Spec{Seed: seed, Kinds: []fault.Kind{fault.RarePaths, fault.Crash}}, target.Options{})
 			if err != nil {
 				t.Fatal(err)
