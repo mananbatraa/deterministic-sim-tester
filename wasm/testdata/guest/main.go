@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -283,6 +284,22 @@ var programs = map[string]func(){
 		fmt.Printf("%q %v\n", answer, err)
 		_, err = guest.Call("missing", nil)
 		fmt.Println(err)
+	},
+	"calls-at-once": func() { // of many goroutines, with answers so large that they start the garbage collector
+		var wg sync.WaitGroup
+		for i := range 8 {
+			wg.Go(func() {
+				for range 50 {
+					req := []byte{byte('a' + i)}
+					if answer, err := guest.Call("repeat", req); err != nil || !bytes.Equal(answer, bytes.Repeat(req, 50_000)) {
+						fmt.Printf("%q got the answer of another call, or %v\n", req, err)
+					}
+					runtime.Gosched()
+				}
+			})
+		}
+		wg.Wait()
+		fmt.Println("done")
 	},
 	"call": func() {
 		if _, err := guest.Call(os.Args[2], nil); err != nil {

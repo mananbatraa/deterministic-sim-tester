@@ -19,9 +19,15 @@ func hostCall(name string, req unsafe.Pointer, reqLen uint32) int64
 //go:wasmimport dst take
 func hostTake(dst unsafe.Pointer)
 
+// calling is held from a host call until its answer has been fetched. The host keeps only one answer, and the
+// memory for it is allocated in between: that can start the garbage collector, which lets other goroutines run.
+var calling sync.Mutex
+
 // Call asks the host for something. The harness defines what there is (Config.Calls of
 // package wasm). It takes no virtual time.
 func Call(name string, req []byte) ([]byte, error) {
+	calling.Lock()
+	defer calling.Unlock()
 	n := hostCall(name, unsafe.Pointer(unsafe.SliceData(req)), uint32(len(req)))
 	failed := n < 0
 	if failed {

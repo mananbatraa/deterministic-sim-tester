@@ -1,6 +1,7 @@
 package wasm_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -477,6 +478,16 @@ func TestPostDuringAHostCall(t *testing.T) {
 		},
 	}}, "calls")
 	mustEnd(t, w, 0)
+}
+
+// The memory for an answer is allocated between two imports, and that can let another goroutine run, whose
+// own call would replace the answer.
+func TestHostCallsOfManyGoroutines(t *testing.T) {
+	w := start(t, sim.Config{}, wasm.Config{Calls: map[string]wasm.Call{
+		"repeat": func(_ sim.Context, _ *wasm.Guest, req []byte) ([]byte, error) { return bytes.Repeat(req, 50_000), nil },
+	}}, "calls-at-once")
+	mustEnd(t, w, 0)
+	wantLines(t, w.output(), "done")
 }
 
 func TestAPanicInAHostCallFailsTheRun(t *testing.T) {
