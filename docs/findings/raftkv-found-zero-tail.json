@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "target": "raftkv",
+  "bug": "found-zero-tail",
+  "seed": "27",
+  "load": {
+    "from": "2s",
+    "ops": 20,
+    "skip": [
+      3,
+      8,
+      9,
+      10
+    ]
+  },
+  "expect": {
+    "outcome": "fail",
+    "oracle": "panic",
+    "message": "panic: raft: corrupt storage: wal offset 963: bad record length 0",
+    "hash": "d1e2c25d8f2070c91e95a99084c91d23"
+  },
+  "plan": {
+    "heal": "2.581s",
+    "faults": [
+      {
+        "at": "960ms",
+        "for": "37ms",
+        "net": {
+          "name": "duplication",
+          "links": [
+            "n1>n2",
+            "n2>n1"
+          ],
+          "duplicate": 0.93
+        }
+      },
+      {
+        "at": "1.01s",
+        "for": "1ms",
+        "crash": [
+          1
+        ]
+      },
+      {
+        "at": "1.86s",
+        "for": "490ms",
+        "crash": [
+          0
+        ]
+      },
+      {
+        "at": "2.58s",
+        "crash": [
+          1
+        ]
+      }
+    ]
+  }
+}
