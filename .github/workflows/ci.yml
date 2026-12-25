@@ -34,8 +34,8 @@ jobs:
       - name: test
         run: go test -race -count=1 -timeout 45m ./...
       # Under the race detector and on 32 bits these packages do only a few runs.
-      - name: test raft-kv-store and distributed-cache
-        run: go test -count=1 -timeout 45m -p 1 ./targets/raftkv ./targets/dcache
+      - name: test raft-kv-store, distributed-cache and the findings
+        run: go test -count=1 -timeout 45m -p 1 ./targets/raftkv ./targets/dcache ./targets/findings
       - name: test on 32 bits
         if: runner.arch == 'X64'
         run: GOARCH=386 go test -count=1 -timeout 60m ./fault/... ./history/... ./invariant/... ./lincheck/... ./shrink/... ./sim/... ./sweep/... ./target/... ./targets/... ./trace/... ./wasm/...

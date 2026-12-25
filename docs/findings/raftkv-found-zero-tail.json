@@ -17,7 +17,7 @@
     "outcome": "fail",
     "oracle": "panic",
     "message": "panic: raft: corrupt storage: wal offset 963: bad record length 0",
-    "hash": "d1e2c25d8f2070c91e95a99084c91d23"
+    "hash": "794b42cef54a307ed010fcc7448310e4"
   },
   "plan": {
     "heal": "2.581s",

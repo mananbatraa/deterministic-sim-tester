@@ -2,9 +2,9 @@
 
 What `dst` has found in real projects. All of it was unknown before.
 
-A seed belongs to the version of Go that compiles the programs. The seeds here are from Go 1.27; with another version, `dst sweep` finds the same
-mistakes with other seeds. The smallest runs were found by `dst shrink`, which also tries other seeds. The files in [findings/](findings) have the small runs, for `dst replay FILE`. "Another execution" is the normal
-answer after any change to the programs, and the failure should be the same.
+A seed belongs to the version of Go that compiles the programs. The seeds here are from Go 1.27.5; with another version, `dst sweep` finds the same mistakes with other seeds. The smallest runs were found by `dst shrink`, which also
+tries other seeds. The files in [findings/](findings) have the small runs, for `GOTOOLCHAIN=go1.27.5 dst replay FILE`. "Another execution" is the normal answer after any change to the programs, and the failure should be the same.
+[A test](../targets/findings/findings_test.go) replays all of them with that version.
 
 ## raft-kv-store
 
@@ -63,10 +63,11 @@ closes a gap on the other side: a damaged length that pointed behind the end of 
 ## distributed-cache
 
 [distributed-cache](https://github.com/mananbatraa/distributed-cache) at `3fd73de`, tested by [`targets/dcache`](../targets/dcache/target.go). A cache may forget, and its README says when: a crash can take the last writes along, and a
-partition the writes of one side. What follows goes further than that. [distributed-cache#1](https://github.com/mananbatraa/distributed-cache/pull/1) fixes all of it. The target uses the code of that pull request, and
-`-bug published` the code from before.
+partition the writes of one side. What follows goes further than that. [distributed-cache#1](https://github.com/mananbatraa/distributed-cache/pull/1) fixes 1 to 4, and
+[distributed-cache#2](https://github.com/mananbatraa/distributed-cache/pull/2), which builds on it, the rest. The target uses the code of the second one, `-bug published` the code from before both, and `-bug restarts` the code
+between them.
 
-Of 90 seeds, 16 fail with the published code, all in the first way below. The other ways were behind it: they showed up while the fixes were tried out.
+Of 90 seeds, 16 failed with the published code, all in the first way below, before the harness had shutdowns. The ways 2 to 4 were behind it: they showed up while the fixes were tried out.
 
 ### 1. An empty primary empties its replicas
 
@@ -122,9 +123,55 @@ All replicas agree on who takes over: the one that is furthest, and with equal p
 
 **Fix.** Replicas gossip that they are still joining, and are then chosen last.
 
+### 5. A planned restart throws the only copy away
+
+The README of distributed-cache promises that a node that is shut down hands over its keys or its shard first. So the harness shuts nodes down as an operator does for an update: SIGTERM, some time to finish, and a new start, often one node
+after the other through the whole cluster. With such restarts and links that are up to 200 ms slower, and nothing else, 8 of 100 seeds fail: five in this way and three in the next one.
+
+| | |
+|---|---|
+| Seen as | "a shutdown loses nothing": a confirmed value that nobody deletes is in no node any more, although no node has crashed |
+| Seed | 3036 (also 3052, 3054, 3075, 3089) with `-kinds "shutdown,slow links"` |
+| Smallest run | [three shutdowns and one write](findings/dcache-restarts.json) |
+| Consequence | an update of the cluster, one node after the other, can lose a shard |
+
+In the smallest run the primary n0 and the replica n1 restart within a few milliseconds, and are empty afterwards. The other replica, n2, has the only copy. It refuses to follow the empty n0, as it should since the fix of the first finding, and is about to
+take over. Then it gets its own SIGTERM. It is only a replica, so it says goodbye and ends.
+
+**Fix.** Whoever leaves makes sure that somebody else has everything. A replica without a primary takes over first, if it has the last copy. A primary takes no more writes, and waits until a replica has every byte. If none gets there in
+half of the time that is left, the primary moves its keys to other shards.
+
+### 6. A primary that leaves takes its newest writes back
+
+| | |
+|---|---|
+| Seen as | "a replaced value does not come back" |
+| Seeds | 3025, 3046 and 3083 with `-kinds "shutdown,slow links"` |
+| Smallest run | the restarts of n4 and n3, one after the other, with 113 operations; the search for a smaller one was cut short, so there is no file |
+| Consequence | as in 3: clients read a value again that was replaced, without any crash |
+
+A primary said goodbye without looking whether a replica could follow. In seed 3025 its replica n4 had started 65 ms before. The shard left the ring, and another one accepted a new value for `hot.0`. When the first one was back, n4 took over with the
+old value, and the new one was dropped, because a moved key does not replace an existing one.
+
+**Fix.** The same: the replica gets the role, together with everything that the primary has, before the primary leaves.
+
+### 7. Smaller ones on the same way
+
+These showed up in traces of slow links with shutdowns, and in the new tests of distributed-cache, each of which ran hundreds of times:
+
+- A primary without a replica gave up after the first failed attempt to move its keys away. A connection from before the other node had restarted was enough (seed 1055).
+- Two nodes that disagreed about the owner of a key could send it to each other at the same time, and both deleted it. Now only the owner accepts a key.
+- The rebalancer of a primary that had just handed over its role moved keys to its successor and deleted them. The successor was still copying, and deleted them, too.
+- A replica copied what was left on a primary that was moving its keys away, and took that for the whole keyspace.
+- A replica that had lost its link a few times waited up to 5 s before every later attempt, even if it had been in sync for a long time in between.
+- A connection that was accepted while the server closed kept the shutdown waiting.
+
+Not fixed, because it needs a different design: the nodes have no consensus about who is there. If somebody restarts a node before all others have heard that the last one is back, keys can still be lost. The same is true if
+all nodes of a shard are stopped at once.
+
 ### What the fixes got wrong at first
 
 The first version of the pull request passed its own tests and 499 of 500 seeds. The seeds that failed, here and later, led to four more changes: how a replica notices that it has seen a primary (seed 1492), the case of seed 5253 above, 
 a restarted primary that confirmed writes for half a second before it stepped down, which then were lost (seed 5206), and a partition between a restarted primary and its only replica, in which both took over in the same epoch and the empty one won because of its
 name (seed 38). A primary now asks the others before it answers anybody, and a replica with a complete copy takes over in a higher epoch than one without. These seeds belong to code that is not published, so they cannot be replayed.
-With the final version, 700 fresh seeds pass.
+With the final version of that pull request, 700 fresh seeds pass, and with the second one 350 more, now with shutdowns.

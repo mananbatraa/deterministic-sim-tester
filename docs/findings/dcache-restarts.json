@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "target": "dcache",
+  "bug": "restarts",
+  "seed": "3036",
+  "load": {
+    "ops": 6,
+    "skip": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ]
+  },
+  "expect": {
+    "outcome": "fail",
+    "oracle": "invariant: a shutdown loses nothing",
+    "message": "a shutdown loses nothing: #0 c6 [188.503254ms, 190.610787ms] write(?once.bob.2, \"bob.2\") was confirmed, but no node has it any more",
+    "hash": "dc1d659bef258eeae3d94b0e70dab33b"
+  },
+  "plan": {
+    "heal": "511ms",
+    "faults": [
+      {
+        "at": "200ms",
+        "for": "6ms",
+        "stop": [
+          0
+        ]
+      },
+      {
+        "at": "200ms",
+        "for": "1ms",
+        "stop": [
+          1
+        ]
+      },
+      {
+        "at": "510ms",
+        "stop": [
+          2
+        ]
+      }
+    ]
+  }
+}

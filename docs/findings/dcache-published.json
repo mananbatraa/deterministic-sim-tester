@@ -15,7 +15,7 @@
     "outcome": "fail",
     "oracle": "invariant: the last copy of a key is not thrown away",
     "message": "the last copy of a key is not thrown away: n2 had the last copy of once.ann.4 and has thrown it away by 1.2s; it was on all nodes of shard a before, and nobody has deleted it",
-    "hash": "efe6fd640aa87dd6f80667566d5f549b"
+    "hash": "674f626f18b17da26f6832d186de171b"
   },
   "plan": {
     "heal": "121ms",

@@ -13,7 +13,7 @@
     "outcome": "fail",
     "oracle": "invariant: storage keeps what it has confirmed",
     "message": "storage keeps what it has confirmed: after a restart the storage has term 1, vote \"n1\", a log from entry 0 of term 0 to entry 1 of term 1, a snapshot up to 0, but before it had term 2, vote \"n0\", a log from entry 0 of term 0 to entry 1 of term 1, a snapshot up to 0",
-    "hash": "b46ff57eea9d966761dbb5f740a46136"
+    "hash": "a99b3d7ee2073d6add51460b58c46131"
   },
   "plan": {
     "heal": "2.285s",
