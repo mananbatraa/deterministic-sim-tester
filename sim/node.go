@@ -52,6 +52,15 @@ type Closer interface {
 	Close()
 }
 
+// Terminator is an optional interface of a [Node] that does something before it ends when it is asked to, like a
+// process with a handler for SIGTERM.
+type Terminator interface {
+	// Terminate asks the node to finish. It is a callback like Receive: the node may go on for as
+	// long as it needs, and [Sim.Kill] ends it if that is too long. It reports false if there is no handler, and
+	// then the node is killed at once.
+	Terminate(ctx Context) (handled bool)
+}
+
 // Context is a node's window onto the simulated world. It is valid only
 // during the callback that received it.
 //

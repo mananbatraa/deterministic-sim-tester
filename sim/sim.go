@@ -429,6 +429,22 @@ func (s *Sim) Kill(id NodeID) bool {
 	return true
 }
 
+// Terminate asks the process on a node to end, like SIGTERM: a [Terminator] decides for itself what to do and when, and any other
+// node is killed. The request is an event of its own at the current time, and waits if the
+// node is paused. The node counts as up until somebody kills or crashes it. It reports false if the node is down.
+func (s *Sim) Terminate(id NodeID) bool {
+	n := s.mustLookup(id, "Terminate")
+	if n == nil || n.status == StatusDown {
+		return false
+	}
+	s.Invoke(s.now, id, "terminate", func(ctx Context, n Node) {
+		if t, ok := n.(Terminator); !ok || !t.Terminate(ctx) {
+			s.Kill(id)
+		}
+	})
+	return true
+}
+
 // Close releases what the running nodes hold (see [Closer]) and ends the run if
 // it has not ended yet. The state of the nodes stays there to be looked at.
 // Only runs that have such nodes need it; closing twice is fine.
