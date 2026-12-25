@@ -28,7 +28,10 @@ import (
 
 const (
 	healed = 3 * time.Second
-	end    = 5 * time.Second // when the clients stop, on their clocks
+	// end is when the clients stop, on their clocks. By then all of them must have got an answer. A sync that has
+	// begun just before the healing keeps its delay, which is the sum of all slow disks at that moment: almost
+	// 2 s in one of thousands of seeds, and the server does not listen before the sync of its start is done.
+	end = healed + 3*time.Second
 )
 
 // bugs are the planted mistakes. The server knows them by the same names.
