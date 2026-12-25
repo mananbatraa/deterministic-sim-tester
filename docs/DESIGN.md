@@ -74,6 +74,9 @@ How the kernel behaves where it matters:
   discards the effects of the rest of that callback.
 - **Kill** ends the process but not the machine: like a crash, except that
   unsynced data survives in the page cache of the disk.
+- **Terminate** asks a node to end, like SIGTERM. A node that implements
+  `sim.Terminator` gets the request in a callback of its own, and may go on for as long
+  as somebody lets it; any other node ends at once, as if it had been killed.
 - **Restart** is its own event, so node callbacks never nest.
 - **Pause** models a long GC or a suspended VM: state is kept, everything that
   comes due waits, and `Resume` releases it in order.
@@ -202,7 +205,7 @@ at which the node's clock shows its deadline. Trace times are true times.
 
 A `Plan` is a list of timed faults, a time at which everything heals, and
 settings for Buggify. Each entry says when it begins, how long it lasts, and one
-thing to do: crash, kill or pause nodes, make links, clocks or disks worse, or
+thing to do: crash, kill, shut down or pause nodes, make links, clocks or disks worse, or
 flip bits on a disk. `Plan.Apply` checks the plan and schedules it.
 
 - **Plain data.** A plan has a JSON form for people (`"at": "1.5s"`,
@@ -225,6 +228,7 @@ flip bits on a disk. `Plan.Apply` checks the plan and schedules it.
 | `MaxDown` | at most so many nodes crashed, killed or paused at once; the kinds share this limit, which is the one exception to independence |
 | Silent damage | kinds that destroy durable data without an error (lost syncs, corruption, bit flips) must be asked for, and hit the same `MaxDamaged` nodes for the whole run: no protocol survives them on every copy |
 | `Aftershocks` | the probability that a crash or kill is followed by a crash of the same nodes soon after they are back. A program that recovers wrongly often shows it only then, and independent crashes almost never come so close together. It has a stream of its own, so it adds faults and changes none |
+| `Shutdown` | nodes are asked to end, have the duration of the fault to do so, are killed if they are still running, and start again. Only programs that react to such a request have it, so it is not in `Kinds()` but in `SpecialKinds()`, and a target asks for it. Half of the plans with shutdowns also have a rolling restart: all nodes, one after the other |
 | Clients | never fail themselves, but end up on either side of a partition or see both |
 
 The plan does not come from a stream of the run but from the seed directly, so
@@ -384,7 +388,7 @@ sequenceDiagram
 | stdout, stderr | a log event per line |
 | Arguments, environment | `wasm.Config` |
 | Files | the disk of the node, as the folder `Config.Dir`; see below. Without it, opening a file fails with "no such file". Any change that cannot be simulated, and every other function of WASI, ends the run with a message instead of pretending |
-| Host calls | functions by name, defined by the harness (`Config.Calls`) and by extensions: `dst.call` and `dst.take`. `dst.fail` and `dst.buggify` always exist |
+| Host calls | functions by name, defined by the harness (`Config.Calls`) and by extensions: `dst.call` and `dst.take`. `dst.fail`, `dst.buggify` and `dst.signals` always exist |
 | Inbox | descriptor 3, a stream of frames that `Guest.Post` and `PostOn` append to. A frame has a length, a channel (the harness or connections) and a body. As it is non-blocking, the runtime itself waits for "T or a frame" |
 
 **Files.** The Go runtime for wasip1 already turns package `os` into calls of WASI, so programs need no change: `wasm` answers these calls from
@@ -403,6 +407,9 @@ shrinker can leave them out.
 
 One goroutine of package `guest` reads the inbox for all others. It waits there forever, so the Go runtime cannot tell that all others are blocked:
 in a program that uses connections, a deadlock has to be found by a check for progress (`Recorder.Answered`).
+
+**Asking a program to end.** wasip1 has no signals. A program that calls `guest.Terminated` gets a channel that is closed when `Sim.Terminate` asks it to end. It then
+does what a real one does in its handler for SIGTERM, for example shut down a server, and exits. A program that has never called it is killed at once, which is what SIGTERM does without a handler.
 
 **How a program ends.**
 
@@ -439,7 +446,7 @@ programs that were built before.
 
 A folder in `guests/` can be a module of its own. That keeps the needs of a program, such as a newer Go, out of the module of the simulator, and it opens a door: the
 go command decides by the path of a module what it may import, so a module called `github.com/mananbatraa/distributed-cache/simulated` can use the `internal` packages of
-that project, wherever it is stored. A second file next to `go.mod`, such as `published.mod`, makes the same program with other versions of its dependencies, under the name `dcache@published`.
+that project, wherever it is stored. Another file next to `go.mod`, such as `published.mod`, makes the same program with other versions of its dependencies, under the name `dcache@published`.
 
 The host keeps one answer to a host call at a time, and the program allocates the memory for it in between. That can start the garbage collector, which lets other
 goroutines run, so `guest.Call` holds a lock. Without it, a call in another goroutine replaced the answer. `targets/dcache` found that: a client read `OK`, the answer to somebody else's write.
@@ -483,6 +490,7 @@ goroutines run, so `guest.Call` holds a lock. Without it, a call in another goro
 | `guests/raftkv`, `targets/raftkv` | The nodes and clients of raft-kv-store as programs, and the harness that checks them; see below |
 | `internal/slow` | Whether real programs run slowly in this build (race detector, 32 bits), so that tests do fewer runs |
 | `guests/dcache`, `targets/dcache` | The nodes and clients of distributed-cache as programs, in a module of their own, and the harness that checks them; see below |
+| `targets/findings` | A test that replays every run in `docs/findings`, with the version of Go it was found with |
 | `cmd/dst`, `internal/cli` | CLI: `list`, `run`, `sweep`, `replay`, `shrink`; to come: `view`, `bench` |
 | `viewer/` | React + TypeScript web viewer for traces |
 
@@ -524,7 +532,8 @@ one side. Checking the whole history for linearizability would report what is do
 |---|---|---|
 | one cluster after healing | all nodes see the same members and primaries by 21 s, and it stays that way | nothing |
 | replicas have what their primary has | one second after the last write, the nodes of a shard are equal, and no node has keys of another shard | nothing |
-| the last copy of a key is not thrown away | a key that was on all nodes of its shard, and that nobody deletes, is still somewhere | a crash of the last node that had it |
+| the last copy of a key is not thrown away | a key that was on all nodes of its shard, and that nobody deletes, is still somewhere | a crash of the last node that had it, but not a shutdown |
+| a shutdown loses nothing | a key that was confirmed, and that nobody deletes, is still somewhere at the end, even if it never got to a replica | a crash or a shutdown that was not completed in time since the write; nodes that were paused or could not talk to each other since 12 s before it. Links that are up to 200 ms slower are no excuse |
 | a replaced value does not come back | no read returns a value that was replaced by a confirmed write | trouble with the network in the 12 s before, or a crash within 1 s after the write |
 | expired values are gone | no read returns a value after its time to live | nothing |
 | values were written | no read returns what nobody has written under that key | nothing |
@@ -532,6 +541,9 @@ one side. Checking the whole history for linearizability would report what is do
 
 The nodes report their view and all their keys every 100 ms. Keys come in three kinds, because each rule needs other ones: `hot` keys are written, read and deleted by all clients, `once` keys are written a single time and stay,
 and `brief` keys expire after 300 ms. In the history, operations during the trouble have a mark in front of their key, and the model for linearizability allows everything for those.
+
+Nodes are also shut down, alone and one after the other, as an operator does for an update. The harness asks with `Sim.Terminate`, and `guests/dcache` answers with what the server of the project does after SIGTERM: `Shutdown` with 30 s to hand
+over what it has. A node that ends by itself after that has *left*, and one that is killed because its time is up has crashed.
 
 A key can be on its way from one node to another between two reports. The rule for the last copy therefore waits until all nodes that were running have reported again.
 

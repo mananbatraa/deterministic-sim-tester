@@ -79,7 +79,7 @@ within 1000 seeds:
 | [`pool`](targets/pool/target.go): real Go code, goroutines that share connections | five bugs with timeouts and full pools | 13% to 99% |
 | [`httpkv`](targets/httpkv/target.go): a real `net/http` server and its clients | seven bugs with syncs, torn logs, repeated requests and partial reads | 1% to 98% |
 | [`raftkv`](targets/raftkv/target.go): [raft-kv-store](https://github.com/mananbatraa/raft-kv-store), a real Raft cluster | six bugs with votes, acknowledgements, leases, stale reads and sessions, and **three that were in it** ([findings](docs/findings.md)) | see below |
-| [`dcache`](targets/dcache/target.go): [distributed-cache](https://github.com/mananbatraa/distributed-cache), a real cache with shards and failover | four mistakes of clients and operators, and **the version before its bugs were found** ([findings](docs/findings.md)) | see below |
+| [`dcache`](targets/dcache/target.go): [distributed-cache](https://github.com/mananbatraa/distributed-cache), a real cache with shards and failover | four mistakes of clients and operators, and **two versions from before its bugs were found** ([findings](docs/findings.md)) | see below |
 
 The rare ones are the reason to run many seeds. `shared-tag`, for example, needs a client that gives up on a
 write after one replica has it, and then begins another write that does not see that replica.
@@ -152,7 +152,8 @@ fmt.Println(res.Reason, res.Hash, res.Failure)
 ```
 
 - Virtual time that jumps from event to event, with a total order on events.
-- Crash (power failure), kill (the process only), restart, pause and resume;
+- Crash (power failure), kill (the process only), graceful shutdown, restart, pause
+  and resume;
   timers and memory die with a node, stable storage survives.
 - A simulated network, simulated disks and per-node clocks, described below.
 - A SHA-256 hash of the whole execution. `sim.CheckDeterminism` runs a setup
@@ -224,7 +225,8 @@ plan, err := fault.Unleash(s, fault.Profile{End: 30 * time.Second, MaxDown: faul
 ```
 
 Each seed uses a random half of the kinds, because runs in which everything
-breaks at once hide the bugs that need one thing to break for long enough. At
+breaks at once hide the bugs that need one thing to break for long enough. A target
+can also ask for graceful shutdowns, one at a time or of the whole cluster in turn. At
 `End` everything heals, and the system has to recover. A plan is plain data; this
 one was written by hand and replays exactly like a generated one:
 
@@ -321,6 +323,7 @@ under [wazero](https://wazero.io) as a node of the simulation:
 - When every goroutine is blocked, the engine suspends the whole program until its next timer or
   message, while the rest of the simulation goes on. An hour of `time.Sleep` takes no time.
 - Crashes, pauses and clock faults work as for every other node. A crash destroys the memory of the program.
+- A graceful shutdown closes the channel that `guest.Terminated()` returns, in place of the signal that wasm does not have.
 - A panic, a deadlock, an exit code, a program that spins, and the use of something that is not simulated are
   all told apart, with the stack trace of the program.
 
@@ -403,15 +406,30 @@ A seed takes about three seconds of processor time.
 protocol of Redis. Replication is asynchronous and there is no quorum, so some lost writes are documented behaviour. The harness checks [what is promised nevertheless](docs/DESIGN.md#testing-distributed-cache-targetsdcache),
 and demands full linearizability again once the faults are over and the cluster has settled.
 
-In the published version, 16 of 90 seeds throw away data that was safely on all replicas. It takes no more than a primary that restarts faster than the others notice:
+In the published version, 16 of 90 seeds with crashes, pauses and partitions throw away data that was safely on all replicas. It takes no more than a primary that restarts faster than the others notice:
 
 ```
 $ dst sweep dcache -bug published -stop-after 1
 seed 2: FAIL invariant: the last copy of a key is not thrown away at 6.4s: ... n4 had the last copy of once.ann.26 and has thrown it away by 6.3s; it was on all nodes of shard b before, and nobody has deleted it
 ```
 
-[docs/findings.md](docs/findings.md) describes that and three more ways to lose data or a whole shard, all fixed in [distributed-cache#1](https://github.com/mananbatraa/distributed-cache/pull/1). With the fixes, 700 fresh seeds pass. A seed takes about four
-seconds of processor time.
+[docs/findings.md](docs/findings.md) describes that and three more ways to lose data or a whole shard, all fixed in [distributed-cache#1](https://github.com/mananbatraa/distributed-cache/pull/1).
+
+Then the simulator learned to restart a cluster politely, one node after the other, as in an update. The project promises that a node hands over its data first. 8 of 100 seeds lost some, with nothing else going wrong but links that are a little slow.
+[distributed-cache#2](https://github.com/mananbatraa/distributed-cache/pull/2) fixes that:
+
+```
+$ GOTOOLCHAIN=go1.27.5 dst replay docs/findings/dcache-restarts.json -v
+...
+faults:
+  200ms for 6ms: shutdown (n0)
+  200ms for 1ms: shutdown (n1)
+  510ms to the end: shutdown (n2)
+  511ms: heal
+FAIL invariant: a shutdown loses nothing at 24.999s: ... write(?once.bob.2, "bob.2") was confirmed, but no node has it any more
+```
+
+With all fixes, 350 fresh seeds pass that mix shutdowns with every other fault or with slow links. A seed takes about four seconds of processor time, and a test replays every run in [docs/findings](docs/findings).
 
 ## License
 

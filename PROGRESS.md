@@ -46,19 +46,24 @@ Handoff file between build runs. Read docs/DESIGN.md first.
 
 - Run 11 (Dec 25 17:50): milestone done. New target `dcache`: distributed-cache as five nodes in two shards and three clients with its SDK (`guests/dcache`, `targets/dcache`). No seam was needed there: the guest is a module of its own whose path lets it import `internal/`, and relays stand at the addresses of the other nodes. Six invariants, and linearizability after the cluster has settled. Four planted mistakes and the version `published`, all found within 30 seeds. Real bugs: a fast restart of a primary makes its replicas throw everything away (16 of 90 seeds; shrinks to one restart of 1 ms and 3 operations), and three more around failovers, in docs/findings.md, fixed in distributed-cache#1 (open). With the fixes 700 fresh seeds pass; earlier versions of them failed 4 seeds, and each led to another fix. Fixed here: `guest.Call` mixed up answers when two goroutines called at once. 536 tests pass, also under -race, lint clean. 30 deliberate bugs were put into `rules.go` and `model.go`: 4 survived at first and got tests, and one more changes nothing that matters.
 
-Nothing unfinished, apart from raft-kv-store#1 and distributed-cache#1, which wait for Manan.
+- Run 12 (Dec 25 23:50): milestone done. New fault: graceful shutdown (`Sim.Terminate`, `sim.Terminator`, `fault.Shutdown` with rolling restarts of the whole cluster, `guest.Terminated` in programs; it is in `SpecialKinds()`, so other targets and old seeds are not affected). `dcache` shuts its nodes down like SIGTERM does, with a new invariant "a shutdown loses nothing". That found more real bugs in distributed-cache: with rolling restarts and slightly slow links, 8 of 100 seeds of the version with distributed-cache#1 lose data. Fixed in distributed-cache#2 (open, stacked on #1), which then went through several rounds because its own new tests, run hundreds of times, found more races. With it, 150 seeds of rolling restarts and 200 with all kinds pass. `-bug restarts` is the version between the two pull requests. docs/findings.md has findings 5 to 7, and `targets/findings` replays all recorded runs in every test run. Fixed here: a kill and a restart in one event were not noticed as a crash by the rules of `dcache`. 553 tests (functions, with fuzz targets and examples; 543 before) pass, also under -race, lint clean.
 
-## Next (run 12)
+Unfinished: raft-kv-store#1, distributed-cache#1 and distributed-cache#2 wait for Manan. No small run for finding 6 (113 operations are left).
 
-Findings: most of the milestone is done, because the fixes and docs/findings.md came with runs 10 and 11.
+## Next (run 13)
 
-- If raft-kv-store#1 is merged: `go get github.com/mananbatraa/raft-kv-store@main`. The three `found-...` bugs are then gone, so take them out of `targets/raftkv` together with `mend`, whose tests fail on purpose with a fixed version, and say in docs/findings.md which version has the fixes. A second module file, as in `guests/dcache`, could keep the old version as `-bug published`.
-- If distributed-cache#1 is merged: `cd guests/dcache && go get github.com/mananbatraa/distributed-cache@main && go mod tidy`. Leave `published.mod` alone.
-- More seeds for `raftkv` and `dcache` with other settings: more faults (`MaxFaults`), two nodes down at once, longer runs, `Aftershocks` for `dcache`. Triage what fails. CI only sweeps 60 and 40.
-- `dcache` does not cover a graceful leave (`Leave`, handover of a shard), nodes that join later, memory limits with replicas, or a cluster with old and new versions. The first two are the most promising places for more bugs: add a signal or a host call that makes a node leave.
-- Only by reading, not demonstrated: `followLoop` of distributed-cache never resets its backoff, so a replica that has had trouble once waits up to 5 s for every later attempt.
-- Shrink a run of each finding again with the final harness, and check that all files in docs/findings replay (`dst replay`) in a test or in CI.
-- Then get ready for the viewer (run 13): the JSON Lines trace has everything it needs; look at the size of a `dcache` trace (110,000 events) before choosing how to draw it.
+Web viewer: space-time diagram, fault bands, history panel, violation highlight.
+
+- Input is the JSON Lines trace (`dst run -trace`, `dst replay -trace`) and the history (`-history`). The smallest run of `dcache` has 390,000 lines, of which 385,000 are timers and `guest` events and 5,700 are messages (`send`, `deliver`). So the viewer should leave out timers and `guest` by default, and needs a time window, a filter by node, and a canvas instead of one element per event. Try it first with a shrunk run of `register` or `abd`.
+- A static page that opens files (drag and drop) works without a server. `dst view FILE` could embed it, replay the run and open it with the data inside. Fault bands: `fault-start` / `fault-end` have an ID, the kinds `crash`, `boot`, `pause` and `resume` give the state of a node. A violation is a `failure` event.
+- Tests: Playwright is in the sandbox, not in CI by default. Keep the logic that turns a trace into a drawing in Go or in plain functions that a test can call.
+
+If the pull requests are merged:
+
+- raft-kv-store#1: `go get github.com/mananbatraa/raft-kv-store@main`. The three `found-...` bugs are then gone, so take them out of `targets/raftkv` together with `mend`, whose tests fail on purpose with a fixed version, and say in docs/findings.md which version has the fixes. A module of its own for the guest, as in `guests/dcache`, could keep the old version as `-bug published`.
+- distributed-cache#1 and #2: `cd guests/dcache && go get github.com/mananbatraa/distributed-cache@main && go mod tidy`. Leave `published.mod` and `restarts.mod` alone.
+
+Ideas for more seeds, if a run has time left: two nodes down at once (`MaxDown`), more faults, `Aftershocks` for `dcache`; a third shard with a single node, which would move many more keys at every shutdown; nodes that join later; memory limits with replicas; a cluster with old and new versions; shutdowns for `raftkv` and `httpkv`.
 
 ## Notes for runs
 
@@ -118,3 +123,7 @@ Findings: most of the milestone is done, because the fixes and docs/findings.md 
 - `httpkv` takes 0.3 to 1 s of processor time per seed, about 100 times that of a native target. CI sweeps 150 seeds of it, and `shrink_test.go` shrinks only one of its bugs.
 - How rare bugs of `httpkv` were made findable: a long window between write and sync (group commit with 40 ms), clients that give up or wait before they repeat, and `Aftershocks`. More faults made it worse: the server was down or its disk was busy most of the time, and with 30 per kind the queue of slow syncs outlasted the healing.
 - After the last change to an engine package, run `go test ./internal/detlint` again. Run 9 did not, and CI failed because of an import of `sync` that needed a `//dst:allow` with a reason.
+- `fault.Shutdown` only makes sense for a program that calls `guest.Terminated` (or a native node with `sim.Terminator`). A target asks for it in `Profile.Kinds`. The fault ends with a kill and a restart, so its duration is the time that the program has.
+- The files in docs/findings belong to Go 1.27.5, and `targets/findings` asks for that version with `GOTOOLCHAIN`: the smallest runs do not fail with another one. If a change to a guest makes one pass, sweep with its `-bug`, shrink, and replace the file; `dst replay FILE -save FILE2` only renews the hash.
+- To tell a crash from a restart in one event, look at `Sim.Status` and not at whether the node is there: a kill and a restart at the same instant leave no gap (`follow` in `targets/dcache`).
+- `dst shrink` of a `dcache` run with 200 operations takes half an hour or more. Cut the plan by hand first, and give it all cores.
