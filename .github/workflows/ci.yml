@@ -52,6 +52,13 @@ jobs:
             esac
             ./dst sweep "$target" -seed $((GITHUB_RUN_NUMBER * 1000000)) -seeds $seeds -check-determinism
           done
+      # It normally finds nothing, so what it does with a failure is tried here.
+      - name: test the script of the nightly sweep
+        run: |
+          code=0
+          scripts/nightly.sh abd 0 50 found -bug no-write-back || code=$?
+          test "$code" = 1
+          ls found/*.min.json found/*.min.html
 
   viewer:
     runs-on: ubuntu-latest

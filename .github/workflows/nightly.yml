@@ -1,0 +1,60 @@
+name: nightly
+
+# Seeds that nobody has ever run, every night. What fails is shrunk and uploaded
+# together with a page that shows it.
+on:
+  schedule:
+    - cron: "41 20 * * *"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: first seed (default - new ones)
+        default: ""
+      percent:
+        description: how many seeds, in percent of a normal night
+        default: "100"
+
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: abd, seeds: 100000 }
+          - { target: election, seeds: 100000 }
+          - { target: lease, seeds: 100000 }
+          - { target: pingpong, seeds: 100000 }
+          - { target: pool, seeds: 20000 }
+          - { target: register, seeds: 100000 }
+          - { target: wal, seeds: 100000 }
+          - { target: httpkv, seeds: 3000 }
+          - { target: raftkv, seeds: 800 }
+          - { target: dcache, seeds: 600 }
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build -o dst ./cmd/dst
+      - name: sweep
+        env:
+          SEED: ${{ inputs.seed }}
+          PERCENT: ${{ inputs.percent || '100' }}
+          SEEDS: ${{ matrix.seeds }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          # Far away from the seeds of ci.yml, which are below 10^12.
+          seed=${SEED:-$((1000000000000 + GITHUB_RUN_NUMBER * 1000000))}
+          seeds=$((SEEDS * PERCENT / 100))
+          scripts/nightly.sh "$TARGET" "$seed" "$((seeds > 0 ? seeds : 1))" found
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: found-${{ matrix.target }}
+          path: found
