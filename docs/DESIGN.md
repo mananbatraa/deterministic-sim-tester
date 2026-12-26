@@ -33,7 +33,7 @@ machine.
    unmodified (or minimally seamed) production code of
    [raft-kv-store](https://github.com/mananbatraa/raft-kv-store) and
    [distributed-cache](https://github.com/mananbatraa/distributed-cache).
-8. **Explain failures.** A web viewer plays back any seed as a space-time
+8. **Explain failures.** A web page shows any seed as a space-time
    diagram: node lanes, message arrows, fault bands, client operations, and
    the exact operations that broke linearizability.
 
@@ -491,8 +491,8 @@ goroutines run, so `guest.Call` holds a lock. Without it, a call in another goro
 | `internal/slow` | Whether real programs run slowly in this build (race detector, 32 bits), so that tests do fewer runs |
 | `guests/dcache`, `targets/dcache` | The nodes and clients of distributed-cache as programs, in a module of their own, and the harness that checks them; see below |
 | `targets/findings` | A test that replays every run in `docs/findings`, with the version of Go it was found with |
-| `cmd/dst`, `internal/cli` | CLI: `list`, `run`, `sweep`, `replay`, `shrink`; to come: `view`, `bench` |
-| `viewer/` | React + TypeScript web viewer for traces |
+| `cmd/dst`, `internal/cli` | CLI: `list`, `run`, `sweep`, `replay`, `shrink`, `view`; to come: `bench` |
+| `viewer` | Turns a run into a web page with a space-time diagram; see below |
 
 ## Testing raft-kv-store (`targets/raftkv`)
 
@@ -563,6 +563,27 @@ flowchart LR
   shrink --> repro[minimal seed + plan]
   repro --> viewer[web viewer]
 ```
+
+## The viewer (`viewer`)
+
+`dst view` writes one HTML file per run. There is no server and no build step: `go install` has to give a complete program, so the page is plain
+JavaScript that is embedded as it is, and not the React application that was planned first.
+
+| Part | What it does |
+|---|---|
+| `Builder` | A trace sink that reduces the events to a `Model` during the run: a send, its deliveries and its losses become one message, boots, crashes and pauses the states of a node, the start and the end of a fault a band. Timers, and the steps of guests, which are 98% of a run of `dcache`, are only counted |
+| `Model.AddHistory`, `Failure` | The operations of the clients, and the counterexample of `lincheck` by their numbers |
+| `Write` | Puts the model as JSON, the style and the two modules into a page. An import map with `data:` URLs lets a module import the other one within a file |
+| `assets/layout.js` | Pure functions: zoom, ticks, rows of bands, lanes, causal past. Tested with `node --test` |
+| `assets/app.js` | Draws on a canvas and handles input. Tested in Chromium with Playwright |
+
+- **Causal past.** Selecting an event fades everything that is not in its past, which is Lamport's happened-before. Per node, the past is a prefix of its events, so it is one number per
+  node. Going through all arrivals from the last to the first finds them in one pass: an arrival that is in the past adds the events of the sender up to the send. A test compares it with a search
+  over all chains of messages in 200 random traces. A crash does not cut the past, because the disk survives it.
+- **Text is never code.** A trace holds text from the system under test. It is escaped in the JSON, the page only ever sets text and no HTML, and its content
+  security policy forbids it to load or send anything.
+- **Honest when there is too much.** Above 6,000 messages in the picture it draws every n-th and says so.
+- **Traces from files** are checked while the model is built: time that goes back, arrivals that were never sent, or a history of another run are errors.
 
 ## Determinism rules (enforced)
 

@@ -7,8 +7,13 @@ whole cluster inside one process with simulated time, network and disk, all
 driven by a single seed. Inject partitions, clock skew, dropped and reordered
 packets, torn writes and crashes. Replay any failure exactly from its seed,
 shrink it to the smallest set of faults that still breaks the system, check
-the client history for linearizability, and play the failing run back in a
-web viewer.
+the client history for linearizability, and look at the failing run in a
+web page that shows what led to it.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/viewer-violation-dark.png">
+  <img alt="Space-time diagram of a failing run: six nodes, messages between them, and a read in red that returns an older value than the read before it" src="docs/images/viewer-violation-light.png">
+</picture>
 
 > Status: under active construction (Dec 21-26 2026). See
 > [PROGRESS.md](PROGRESS.md) for the build plan and
@@ -24,6 +29,7 @@ dst sweep abd                                   # 1000 seeds of the correct vers
 dst sweep abd -bug no-write-back -out repros    # now with a bug
 dst replay repros/abd-no-write-back-2.json -v   # the same run again, explained
 dst shrink repros/abd-no-write-back-2.json      # the smallest run that fails like it
+dst view repros/abd-no-write-back-2.min.json    # a web page that shows it
 ```
 
 The sweep finds seeds that break the system, and writes down everything that is
@@ -47,8 +53,9 @@ about 26 seconds.
 | `dst sweep TARGET -seeds N` | many seeds, with a summary by oracle; `-stop-after`, `-out DIR`, `-shrink`, `-workers` |
 | `dst shrink FILE` | turns a failing run into a small one; `-seeds 0` keeps its seed, `-max-runs` limits the search |
 | `dst replay FILE` | repeats a run and says whether it is the same execution, the same failure, or neither |
+| `dst view FILE` | writes a web page that shows the run in a file for `replay`, or a trace; `-out`, `-timers`, `-history` |
 
-`run`, `sweep` and `replay` take `-check-determinism` (run everything twice and compare); `run` and `sweep` also take `-plan FILE` (faults
+`run` and `replay` also write that page, with `-html`. `run`, `sweep` and `replay` take `-check-determinism` (run everything twice and compare); `run` and `sweep` also take `-plan FILE` (faults
 written by hand), `-kinds "crash,packet loss"`, `-no-faults`, and `-ops`, `-from` and `-skip` to run a part of the workload. The exit code is 0
 if all passed, 1 if something failed, 3 if nothing failed but a check could not be
 decided, which is never counted as a pass.
@@ -130,6 +137,27 @@ Most of these take less than half a second, `shared-tag` about two. "None" means
 which always loses, repeats and reorders packets, is bad enough. The tests check for each of them that
 no fault, place, rare path or operation can be left out, that the correct version passes the same run, and that
 the result is the same with any number of cores.
+
+### Looking at a run
+
+`dst view` turns a run into one HTML file that needs no server and loads nothing, so it can be sent to
+somebody or kept with a bug report ([`viewer`](viewer/doc.go)). The picture at the top is the smallest run of `abd` without the write-back: bob reads 3.2, and then 3.1.
+
+- Every node has a lane, which shows when it is down or paused, and every message is a line. Lost ones are red and say why.
+- Faults are bands above the lanes, with a stripe below each lane that they hit. Click on one to see where it applies.
+- Operations of clients are bars. The one whose answer nothing can explain is red, and the panel lists the longest order that is possible.
+- **Click on anything, and everything that cannot have influenced it fades.** What is left is its causal past: the events from which a chain of messages leads
+  to it. In the picture, the store of 3.2 to replica-2 fades: it arrives after bob has asked that replica.
+- The wheel zooms, dragging moves, `v` goes back to the violation, and `[` and `]` step through the events. Everything in the diagram is also there as text.
+
+A violation of an invariant comes with the faults of that moment and the last events before it. Here, a node of `election` forgets its vote in a crash, and term 2 gets two leaders:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/viewer-faults-dark.png">
+  <img alt="Diagram of an election with fault bands, nodes that are down, and lost messages" src="docs/images/viewer-faults-light.png">
+</picture>
+
+A run of `dcache` with 390,000 events gives a page of half a megabyte, because timers and the steps of guest programs are left out. A page opens on what led to the violation.
 
 A new system is a [`target.Target`](target/target.go): a function that adds nodes, workload
 and checks to a run. Seeds, faults, verdicts, files and the command line come for free.
@@ -310,7 +338,7 @@ second on one core of a cloud VM (`go test -bench . ./sim`).
 The same seed gives the same hash on amd64, arm64 and 32-bit x86; CI checks all
 three.
 
-Still to come: a harness for a second larger project, and the viewer.
+Still to come: `dst bench`, and a sweep of new seeds every night.
 
 ## Running real Go programs
 

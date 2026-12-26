@@ -48,15 +48,17 @@ Handoff file between build runs. Read docs/DESIGN.md first.
 
 - Run 12 (Dec 25 23:50): milestone done. New fault: graceful shutdown (`Sim.Terminate`, `sim.Terminator`, `fault.Shutdown` with rolling restarts of the whole cluster, `guest.Terminated` in programs; it is in `SpecialKinds()`, so other targets and old seeds are not affected). `dcache` shuts its nodes down like SIGTERM does, with a new invariant "a shutdown loses nothing". That found more real bugs in distributed-cache: with rolling restarts and slightly slow links, 8 of 100 seeds of the version with distributed-cache#1 lose data. Fixed in distributed-cache#2 (open, stacked on #1), which then went through several rounds because its own new tests, run hundreds of times, found more races. With it, 150 seeds of rolling restarts and 200 with all kinds pass. `-bug restarts` is the version between the two pull requests. docs/findings.md has findings 5 to 7, and `targets/findings` replays all recorded runs in every test run. Fixed here: a kill and a restart in one event were not noticed as a crash by the rules of `dcache`. 553 tests (functions, with fuzz targets and examples; 543 before) pass, also under -race, lint clean.
 
+- Run 13 (Dec 26 12:50): milestone done. `viewer`: a run as one HTML file without a server (`dst view FILE` for a run or a trace, `-html` for `run` and `replay`): lanes with the states of the nodes, messages with their losses, fault bands, operations, the violation with its counterexample, lists of everything as text, dark mode, keys. Selecting an event fades all that is not in its causal past. It is plain JavaScript embedded in Go and not React, so that `go install` stays complete. 569 Go tests (functions, with fuzz targets and examples; 553 before) pass, also under -race, lint clean; 20 tests of `viewer/assets/layout.js` with `node --test`, and 9 of the page in Chromium with Playwright, in a CI job of their own. 123 real runs are audited from trace to model. 25 deliberate bugs were injected by hand: 4 survived at first and got tests.
+
 Unfinished: raft-kv-store#1, distributed-cache#1 and distributed-cache#2 wait for Manan. No small run for finding 6 (113 operations are left).
 
-## Next (run 13)
+## Next (run 14)
 
-Web viewer: space-time diagram, fault bands, history panel, violation highlight.
+Viewer polish, `dst bench` (events/s, time compression), nightly CI seed sweep.
 
-- Input is the JSON Lines trace (`dst run -trace`, `dst replay -trace`) and the history (`-history`). The smallest run of `dcache` has 390,000 lines, of which 385,000 are timers and `guest` events and 5,700 are messages (`send`, `deliver`). So the viewer should leave out timers and `guest` by default, and needs a time window, a filter by node, and a canvas instead of one element per event. Try it first with a shrunk run of `register` or `abd`.
-- A static page that opens files (drag and drop) works without a server. `dst view FILE` could embed it, replay the run and open it with the data inside. Fault bands: `fault-start` / `fault-end` have an ID, the kinds `crash`, `boot`, `pause` and `resume` give the state of a node. A violation is a `failure` event.
-- Tests: Playwright is in the sandbox, not in CI by default. Keep the logic that turns a trace into a drawing in Go or in plain functions that a test can call.
+- Viewer ideas, best first: play the run back (a cursor that moves through time, with a speed); colors or a filter by type of message; pages for the runs in docs/findings; the plan's rare paths (buggify marks are there already); the causal future next to the past; a part of the view in the address (`#from-to`), so that a link can point to a moment.
+- `dst bench TARGET`: seeds per second, events per second, virtual time over real time, on one core and on all. What is measured goes to standard error or behind a flag, because standard output of `dst` depends only on the arguments (package comment of `internal/cli`). `sweep` has the numbers already.
+- Nightly sweep: a workflow with `schedule` and `workflow_dispatch`, seeds from the run number, `-out` and `-shrink`, and `dst view` for what it finds, uploaded as an artifact. Look at the times in the job "sweep" of ci.yml for how many seeds fit. `sweep -out` could write pages itself.
 
 If the pull requests are merged:
 
@@ -128,3 +130,7 @@ Ideas for more seeds, if a run has time left: two nodes down at once (`MaxDown`)
 - To tell a crash from a restart in one event, look at `Sim.Status` and not at whether the node is there: a kill and a restart at the same instant leave no gap (`follow` in `targets/dcache`).
 - `dst shrink` of a `dcache` run with 200 operations takes half an hour or more. Cut the plan by hand first, and give it all cores.
 - CI of 7c9b5f0 failed in its sweep of new seeds: `register` gave its clients 5 s after healing, and a burst of loss can last longer (6 of 40,000 seeds). It is 10 s now, and 100,000 seeds pass; so do 40,000 each of `abd`, `election` and `lease`. Before a check for progress goes into CI, sweep more seeds than CI will see in a month.
+- `viewer`: look at a page before you call a change done. `node --test viewer/test/layout.test.js viewer/test/page.test.js` takes ten seconds; the second needs Playwright, which is in the sandbox. The version in ci.yml is the one of the sandbox (1.63.0).
+- `viewer/assets/app.js` has no tests of its own functions. What can be computed without a browser belongs into `layout.js`.
+- A new kind of trace event is shown as a mark without any change. If it changes the state of a node or has an end, teach `Builder.add`.
+- The screenshots in docs/images are of `abd -bug no-write-back` (seed 2, shrunk) and `election -bug forget-vote -seed 105`, at 1400x760 with a scale of 2, light and dark, reduced to 128 colors.
