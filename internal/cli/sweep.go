@@ -101,12 +101,8 @@ func (a *app) sweep(ctx context.Context, args []string) (int, error) {
 	if hidden > 0 {
 		a.printf("... and %d more\n", hidden)
 	}
-	what := t.Name
-	if spec.Bug != "" {
-		what += " with bug " + spec.Bug
-	}
 	a.printf("%s: %d seeds, %d passed, %d failed, %d unknown; %v of virtual time, %d events\n",
-		what, sum.Seeds, sum.Passed, sum.Failed, sum.Unknown, round(sum.Virtual), sum.Events)
+		describeVersion(t.Name, spec.Bug), sum.Seeds, sum.Passed, sum.Failed, sum.Unknown, round(sum.Virtual), sum.Events)
 	for _, c := range sum.Oracles {
 		a.printf("  %6d  %s (first: seed %d)\n", c.Count, c.Oracle, c.First)
 	}

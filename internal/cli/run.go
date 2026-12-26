@@ -205,12 +205,17 @@ func (a *app) report(r *target.Report, verbose bool) {
 	}
 }
 
+// describeVersion names a target and its bug, if there is one.
+func describeVersion(name, bug string) string {
+	if bug == "" {
+		return name
+	}
+	return name + " with bug " + bug
+}
+
 // describe names a run.
 func describe(name string, s *target.Spec) string {
-	if s.Bug != "" {
-		name += " with bug " + s.Bug
-	}
-	name = fmt.Sprintf("%s, seed %d", name, s.Seed)
+	name = fmt.Sprintf("%s, seed %d", describeVersion(name, s.Bug), s.Seed)
 	if !s.Load.IsZero() {
 		name += ", " + s.Load.String()
 	}
