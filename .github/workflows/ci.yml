@@ -53,6 +53,26 @@ jobs:
             ./dst sweep "$target" -seed $((GITHUB_RUN_NUMBER * 1000000)) -seeds $seeds -check-determinism
           done
 
+  viewer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: test the logic of the page
+        working-directory: viewer
+        run: npm test
+      - name: test the page in a browser
+        working-directory: viewer
+        run: |
+          npm install --no-save --no-package-lock playwright@1.63.0
+          npx playwright install --with-deps chromium
+          npm run test:page
+
   lint:
     runs-on: ubuntu-latest
     steps:
