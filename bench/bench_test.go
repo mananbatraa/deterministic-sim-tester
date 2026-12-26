@@ -99,6 +99,25 @@ func TestSpeeds(t *testing.T) {
 	}
 }
 
+// What was allocated before a round is not its cost.
+func TestAllocationsAreThoseOfTheRound(t *testing.T) {
+	garbage := make([][]*int, 1000)
+	for i := range garbage {
+		for j := range 1000 {
+			garbage[i] = append(garbage[i], &j)
+		}
+	}
+	tgt, _ := ticker(nil)
+	res, err := Run(context.Background(), tgt, Options{Seeds: 20, Workers: []int{1}, Rounds: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Speeds[0].AllocsPerEvent; got > 1000 { // a million objects are 4000 per event
+		t.Errorf("%v allocations per event", got)
+	}
+	runtime.KeepAlive(garbage)
+}
+
 func TestMedianOfAnEvenNumberIsAMeasuredRound(t *testing.T) {
 	tgt, _ := ticker(nil)
 	res, err := run(context.Background(), tgt, Options{Seeds: 1, Workers: []int{1}, Rounds: 2}, steps(8*time.Second, 3*time.Second))
