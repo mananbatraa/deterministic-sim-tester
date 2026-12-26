@@ -275,6 +275,15 @@ func (ds *Disks) Stats(id sim.NodeID) Stats {
 	return Stats{}
 }
 
+// BusyUntil returns when a node's disk is done with all syncs that have been asked for so
+// far. A killed process leaves its syncs behind, and those of the next one wait for them.
+func (ds *Disks) BusyUntil(id sim.NodeID) time.Duration {
+	if n := ds.lookup(id); n != nil {
+		return n.busyUntil
+	}
+	return 0
+}
+
 func (n *node) list() []string {
 	names := make([]string, len(n.files))
 	for i, e := range n.files {

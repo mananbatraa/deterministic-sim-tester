@@ -766,8 +766,11 @@ func TestCrashFreesTheDisk(t *testing.T) {
 		if n.inFlight != 0 {
 			t.Errorf("%s: %d syncs in progress", stop, n.inFlight)
 		}
-		if free := n.busyUntil <= r.s.Now(); free != (stop == "crash") {
-			t.Errorf("%s: the disk is busy until %v", stop, n.busyUntil)
+		if free := r.disks.BusyUntil(0) <= r.s.Now(); free != (stop == "crash") {
+			t.Errorf("%s: the disk is busy until %v", stop, r.disks.BusyUntil(0))
+		}
+		if got := r.disks.BusyUntil(7); got != 0 {
+			t.Errorf("a disk that nobody has used is busy until %v", got)
 		}
 	}
 }

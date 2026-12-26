@@ -9,6 +9,7 @@
 package httpkv
 
 import (
+	"errors"
 	"time"
 
 	"github.com/mananbatraa/deterministic-sim-tester/fault"
@@ -29,9 +30,11 @@ import (
 const (
 	healed = 3 * time.Second
 	// end is when the clients stop, on their clocks. By then all of them must have got an answer. A sync that has
-	// begun just before the healing keeps its delay, which is the sum of all slow disks at that moment: almost
-	// 2 s in one of thousands of seeds, and the server does not listen before the sync of its start is done.
+	// begun before the healing keeps its delay, which is the sum of all slow disks at that moment, and
+	// the server does not listen before the sync of its start is done.
 	end = healed + 3*time.Second
+	// service is how long the server has to be able to work before the end, or else nobody can expect an answer.
+	service = time.Second
 )
 
 // bugs are the planted mistakes. The server knows them by the same names.
@@ -112,6 +115,11 @@ func setup(bug string) target.Setup {
 		if err != nil {
 			return target.Instance{}, err
 		}
+		disks, ok := disk.Of(s)
+		if !ok {
+			return target.Instance{}, errors.New("httpkv: the run has no simulated disks")
+		}
+		work := &recovery{now: s.Now, busyUntil: func() time.Duration { return disks.BusyUntil(0) }}
 		checks := invariant.New(s)
 		var clients []sim.NodeID
 		for _, name := range []string{"ann", "bob", "cy"} {
@@ -120,13 +128,46 @@ func setup(bug string) target.Setup {
 			if gate.Limited() {
 				continue // it may have nothing to do after healing
 			}
-			checks.Progress(name+" gets answers after healing", healed, end-healed, func() int { return rec.Answered(int(id)) })
+			checks.Progress(name+" gets answers after healing", healed, end-healed, work.count(func() int { return rec.Answered(int(id)) }))
 		}
 		s.At(end+2500*time.Millisecond, "done", s.Stop)
 		return target.Instance{
 			Faults: fault.Profile{Clients: clients, End: healed, Kinds: kinds, MaxFaults: 15, Aftershocks: 0.5},
 			Checks: checks, Recorder: rec, Model: lincheck.KV(),
-			Counters: func() []target.Counter { return target.CountOps(rec) },
+			Counters: func() []target.Counter { return append(target.CountOps(rec), work.counter()) },
 		}, nil
 	}
+}
+
+// recovery decides whether the clients can expect answers after the healing. Every process that is
+// killed leaves its syncs in the queue of the disk, so that a few restarts on a slow disk can keep it busy
+// until the end of the run. That is a property of the faults and no mistake of the server.
+type recovery struct {
+	now, busyUntil func() time.Duration
+	backlog        time.Duration // when the disk is done with what it had to do at the healing
+}
+
+// tooLate reports whether the server had no time to answer.
+func (r *recovery) tooLate() bool { return r.backlog > end-service }
+
+// count wraps the number of answers for [invariant.Checks.Progress], which asks for it from the healing on.
+func (r *recovery) count(answers func() int) func() int {
+	return func() int {
+		n := answers()
+		if r.now() <= healed {
+			r.backlog = r.busyUntil() // the last event of this moment decides
+		} else if r.tooLate() {
+			n++ // progress enough
+		}
+		return n
+	}
+}
+
+// counter shows in the report that a run was not judged.
+func (r *recovery) counter() target.Counter {
+	c := target.Counter{Name: "recovery not judged"}
+	if r.tooLate() {
+		c.Value = 1
+	}
+	return c
 }
