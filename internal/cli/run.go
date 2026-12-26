@@ -14,6 +14,7 @@ import (
 	"github.com/mananbatraa/deterministic-sim-tester/fault"
 	"github.com/mananbatraa/deterministic-sim-tester/target"
 	"github.com/mananbatraa/deterministic-sim-tester/trace"
+	"github.com/mananbatraa/deterministic-sim-tester/viewer"
 )
 
 // specFlags are the flags that select what to run.
@@ -105,6 +106,8 @@ func (f *limitFlags) options() (target.Options, error) {
 // outputFlags are the files that a single run can leave behind.
 type outputFlags struct {
 	trace, history, save string
+	html                 string
+	timers               bool
 	verbose              bool
 }
 
@@ -112,13 +115,26 @@ func (f *outputFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.trace, "trace", "", "write every event to this `file` as JSON Lines")
 	fs.StringVar(&f.history, "history", "", "write what the clients did to this `file` as JSON")
 	fs.StringVar(&f.save, "save", "", "write everything that is needed to repeat the run to this `file`")
+	fs.StringVar(&f.html, "html", "", "write a page that shows the run to this `file`; see also dst view")
 	fs.BoolVar(&f.verbose, "v", false, "show the faults and explain a failure at length")
 }
 
 // execute runs one seed, writes the files and prints the report.
 func (a *app) execute(t *target.Target, spec target.Spec, o target.Options, f outputFlags) (target.Report, error) {
 	var rep target.Report
-	do := func() (err error) {
+	var page viewer.Builder
+	page.Timers = f.timers
+	do := func(sinks ...trace.Sink) (err error) {
+		if f.html != "" {
+			sinks = append(sinks, &page)
+		}
+		if len(sinks) > 0 {
+			o.Trace = trace.SinkFunc(func(e trace.Event) {
+				for _, s := range sinks {
+					s.Emit(e)
+				}
+			})
+		}
 		rep, err = target.Execute(t, spec, o)
 		return err
 	}
@@ -128,8 +144,7 @@ func (a *app) execute(t *target.Target, spec target.Spec, o target.Options, f ou
 	} else {
 		err = writeFile(f.trace, func(w io.Writer) error {
 			tw := trace.NewWriter(w)
-			o.Trace = tw
-			return errors.Join(do(), tw.Flush())
+			return errors.Join(do(tw), tw.Flush())
 		})
 	}
 	if err != nil {
@@ -148,6 +163,15 @@ func (a *app) execute(t *target.Target, spec target.Spec, o target.Options, f ou
 			_, err = w.Write(append(data, '\n'))
 			return err
 		}); err != nil {
+			return rep, err
+		}
+	}
+	if f.html != "" {
+		m, err := page.Finish(&rep)
+		if err != nil {
+			return rep, err
+		}
+		if err := writePage(f.html, m); err != nil {
 			return rep, err
 		}
 	}
@@ -256,6 +280,11 @@ func (a *app) replay(args []string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	return a.repeat(path, o, files)
+}
+
+// repeat carries out the run in a file and compares it with what the file expects.
+func (a *app) repeat(path string, o target.Options, files outputFlags) (int, error) {
 	repro, err := readRepro(path)
 	if err != nil {
 		return 0, err

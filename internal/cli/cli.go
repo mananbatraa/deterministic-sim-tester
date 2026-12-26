@@ -46,6 +46,7 @@ Usage:
   dst sweep  TARGET [flags]     run many seeds on all cores
   dst replay FILE   [flags]     repeat a run from a file written by run -save or sweep -out
   dst shrink FILE   [flags]     find the smallest run that fails like the one in the file
+  dst view   FILE   [flags]     make a web page that shows the run in the file, or a trace
 
 "dst COMMAND -h" shows the flags of a command.
 
@@ -97,6 +98,8 @@ func (a *app) run(ctx context.Context, args []string) (int, error) {
 		return a.replay(rest)
 	case "shrink":
 		return a.shrink(ctx, rest)
+	case "view":
+		return a.view(rest)
 	default:
 		return 0, fmt.Errorf("unknown command %q; try \"dst help\"", cmd)
 	}

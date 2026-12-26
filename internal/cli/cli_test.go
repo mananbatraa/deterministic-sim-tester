@@ -59,6 +59,12 @@ func TestExitCodes(t *testing.T) {
 		{"replay -h", ExitPass, "-save"},
 		{"list -h", ExitPass, "-q"},
 		{"shrink -h", ExitPass, "-max-runs"},
+		{"view -h", ExitPass, "-timers"},
+		{"view", ExitUsage, "wants one file, got 0"},
+		{"view " + missing, ExitUsage, "no such file"},
+		{"view " + badPlan, ExitUsage, "version 0"},
+		{"view x -max-steps -1", ExitUsage, "cannot be negative"},
+		{"run abd -html " + missing, ExitUsage, "no such file"},
 		{"shrink", ExitUsage, "wants one file, got 0"},
 		{"shrink " + missing, ExitUsage, "no such file"},
 		{"shrink " + badPlan, ExitUsage, "version 0"},
@@ -313,5 +319,75 @@ func TestReproName(t *testing.T) {
 	r := target.Report{Target: "abd", Spec: target.Spec{Seed: 7}}
 	if got := reproName(&r); got != "abd-7.json" {
 		t.Error(got)
+	}
+}
+
+func TestView(t *testing.T) {
+	dir := t.TempDir()
+	file := func(name string) string { return filepath.Join(dir, name) }
+	read := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(file(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	want(t, []string{"run", "abd", "-bug", "no-write-back", "-seed", "2", "-save", file("run.json"), "-html", file("direct.html"),
+		"-trace", file("t.jsonl"), "-history", file("h.json")}, ExitFail)
+
+	// The page belongs to the run, not to the way in which it was asked for.
+	want(t, []string{"view", file("run.json")}, ExitPass, "FAIL linearizability", "the same execution", "wrote "+file("run.html"))
+	want(t, []string{"replay", file("run.json"), "-html", file("replay.html"), "-check-determinism"}, ExitPass)
+	if page := read("run.html"); page != read("direct.html") || page != read("replay.html") {
+		t.Error("run, replay and view write different pages")
+	}
+	want(t, []string{"view", file("run.json"), "-timers", "-out", file("timers.html")}, ExitPass)
+	if strings.Contains(read("run.html"), "\"timer-fire\",\"node\"") || !strings.Contains(read("timers.html"), "\"timer-fire\",\"node\"") {
+		t.Error("-timers has no effect")
+	}
+
+	// A trace alone has everything but the verdict.
+	want(t, []string{"view", file("t.jsonl"), "-history", file("h.json")}, ExitPass, "wrote "+file("t.html"))
+	if page := read("t.html"); !strings.Contains(page, "<h1>t.jsonl</h1>") || !strings.Contains(page, `"call":"read(x)"`) || strings.Contains(page, `"outcome":"fail","hash"`) {
+		t.Error("the page of the trace is wrong")
+	}
+
+	// A run that is no longer what the file expects is still worth a look.
+	changed := strings.Replace(read("run.json"), `"seed": "2"`, `"seed": "3"`, 1)
+	if err := os.WriteFile(file("changed.json"), []byte(changed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want(t, []string{"view", file("changed.json")}, ExitFail, "NOT as expected", "wrote "+file("changed.html"))
+
+	for name, text := range map[string]string{
+		"cut.jsonl":   read("t.jsonl")[:5000],
+		"later.jsonl": strings.Replace(read("t.jsonl"), `"version":1`, `"version":9`, 1),
+		"odd.jsonl": `{"format":"dst-trace","version":1}
+{"seq":1,"at":0,"kind":"deliver","node":0,"peer":1,"ref":4}
+`,
+		"short.jsonl": `{"format":"dst-trace","version":1}
+`,
+	} {
+		if err := os.WriteFile(file(name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct{ args, text string }{
+		{"cut.jsonl", "unexpected EOF"},
+		{"later.jsonl", "version 9"},
+		{"odd.jsonl", "never sent"},
+		{"short.jsonl -history " + file("h.json"), "after the end"},
+		{"t.jsonl -history " + file("run.json"), "history"},
+		{"t.jsonl -history " + file("missing"), "no such file"},
+		{"run.json -history " + file("h.json"), "only for a trace"},
+		{"run.json -out " + file("run.json"), "would replace"},
+	} {
+		out := strings.TrimSuffix(strings.Fields(tt.args)[0], ".jsonl") + ".html"
+		_ = os.Remove(file(out))
+		want(t, strings.Fields("view "+file(tt.args)), ExitUsage, tt.text)
+		if _, err := os.Stat(file(out)); err == nil && !strings.Contains(tt.args, "run.json") {
+			t.Errorf("dst view %s leaves a page behind", tt.args)
+		}
 	}
 }
