@@ -45,7 +45,7 @@ abd with bug no-write-back: 1000 seeds, 583 passed, 417 failed, 0 unknown; 6h56m
 
 Every seed is a simulation of its own, so a sweep uses all cores, and prints the same
 whatever their number. On 4 cores, 10,000 seeds of the correct `abd`, which is 69 hours of cluster time, take
-about 26 seconds.
+about 13 seconds. New seeds run [every night](.github/workflows/nightly.yml); a failure is shrunk and uploaded with a page that shows it.
 
 | Command | What it does |
 |---|---|
@@ -54,6 +54,7 @@ about 26 seconds.
 | `dst shrink FILE` | turns a failing run into a small one; `-seeds 0` keeps its seed, `-max-runs` limits the search |
 | `dst replay FILE` | repeats a run and says whether it is the same execution, the same failure, or neither |
 | `dst view FILE` | writes a web page that shows the run in a file for `replay`, or a trace; `-out`, `-timers`, `-history` |
+| `dst bench TARGET` | measures seeds and events per second, how much faster than real time it is, and what more cores bring; `-seeds`, `-rounds`, `-workers 1,2,4`, `-json FILE` |
 
 `run` and `replay` also write that page, with `-html`. `run`, `sweep` and `replay` take `-check-determinism` (run everything twice and compare); `run` and `sweep` also take `-plan FILE` (faults
 written by hand), `-kinds "crash,packet loss"`, `-no-faults`, and `-ops`, `-from` and `-skip` to run a part of the workload. The exit code is 0
@@ -148,13 +149,17 @@ somebody or kept with a bug report ([`viewer`](viewer/doc.go)). The picture at t
 - Operations of clients are bars. The one whose answer nothing can explain is red, and the panel lists the longest order that is possible.
 - **Click on anything, and everything that cannot have influenced it fades.** What is left is its causal past: the events from which a chain of messages leads
   to it. In the picture, the store of 3.2 to replica-2 fades: it arrives after bob has asked that replica.
+- A selection can also show its future, which is all that it can have influenced, or both.
+- **Play** (or space) runs the whole thing again, up to the violation. The line at the top can also be dragged. What comes later is dim, and dots show where every message is.
+- Types of messages can be switched off, so that heartbeats do not hide the votes.
 - The wheel zooms, dragging moves, `v` goes back to the violation, and `[` and `]` step through the events. Everything in the diagram is also there as text.
+- The address follows what is on the screen, so a link points to a moment and to what is selected.
 
-A violation of an invariant comes with the faults of that moment and the last events before it. Here, a node of `election` forgets its vote in a crash, and term 2 gets two leaders:
+A violation of an invariant comes with the faults of that moment and the last events before it. Here, a node of `election` forgets its vote in a crash, and term 2 gets two leaders. The run has been played back to 1.08 s:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/viewer-faults-dark.png">
-  <img alt="Diagram of an election with fault bands, nodes that are down, and lost messages" src="docs/images/viewer-faults-light.png">
+  <img alt="Diagram of an election with fault bands, nodes that are down, lost messages, and a cursor behind which everything is dim" src="docs/images/viewer-faults-light.png">
 </picture>
 
 A run of `dcache` with 390,000 events gives a page of half a megabyte, because timers and the steps of guest programs are left out. A page opens on what led to the violation.
@@ -332,13 +337,31 @@ exactly-once pings through loss, duplication, crashes and partitions, checked
 over 300 seeds on a simple network, and 300 more on a hostile one under generated
 faults.
 
-In the token-ring benchmark the engine handles about 2 million events per
-second on one core of a cloud VM (`go test -bench . ./sim`).
+### Speed
+
+`dst bench` runs the same seeds several times, takes the median, and fails if any round does something else than the first. On
+a cloud VM with four cores:
+
+| Target | Seeds/s, 1 core | Seeds/s, 4 cores | Events/s, 4 cores | Virtual time per second, 4 cores |
+|---|---|---|---|---|
+| `pingpong` | 3,900 | 13,900 | 3.4 million | 11 days |
+| `lease` | 650 | 2,500 | 4.9 million | 25 hours |
+| `register` | 550 | 2,050 | 3.0 million | 14 hours |
+| `wal` | 540 | 1,780 | 0.8 million | 7 hours |
+| `election` | 370 | 1,410 | 3.5 million | 8 hours |
+| `abd` | 200 | 780 | 3.1 million | 5 hours |
+| `pool`, a real Go program | 60 | 230 | 0.17 million | 8 hours |
+| `httpkv`, four of them | 3.3 | 12 | 22,000 | 98 s |
+| `raftkv`, six | 0.6 | 1.9 | 13,000 | 15 s |
+| `dcache`, eight | 0.2 | 0.7 | 88,000 | 16 s |
+
+That includes drawing the faults, hashing every event and checking the results. The engine alone handles about 2 million events per
+second on one core (`go test -bench . ./sim`). The first benchmark showed that four cores were hardly faster than one for
+`wal`: a run needs so little memory that the garbage collector ran hundreds of times per second. Letting it run less often made
+sweeps 1.8 to 4.6 times as fast.
 
 The same seed gives the same hash on amd64, arm64 and 32-bit x86; CI checks all
 three.
-
-Still to come: `dst bench`, and a sweep of new seeds every night.
 
 ## Running real Go programs
 

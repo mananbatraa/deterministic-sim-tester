@@ -50,15 +50,19 @@ Handoff file between build runs. Read docs/DESIGN.md first.
 
 - Run 13 (Dec 26 12:50): milestone done. `viewer`: a run as one HTML file without a server (`dst view FILE` for a run or a trace, `-html` for `run` and `replay`): lanes with the states of the nodes, messages with their losses, fault bands, operations, the violation with its counterexample, lists of everything as text, dark mode, keys. Selecting an event fades all that is not in its causal past. It is plain JavaScript embedded in Go and not React, so that `go install` stays complete. 569 Go tests (functions, with fuzz targets and examples; 553 before) pass, also under -race, lint clean; 20 tests of `viewer/assets/layout.js` with `node --test`, and 9 of the page in Chromium with Playwright, in a CI job of their own. 123 real runs are audited from trace to model. 25 deliberate bugs were injected by hand: 4 survived at first and got tests.
 
+- Run 14 (Dec 26 17:50): milestone done. `bench` and `dst bench`: seeds and events per second, time compression, speedup, allocations; every round must do the same work. It showed that `wal` ran no faster on four cores than on one, because of garbage collection; a ballast in `cmd/dst` makes sweeps 1.8 to 4.6 times as fast with the same hashes. `.github/workflows/nightly.yml` with `scripts/nightly.sh`: new seeds of every target each night, failures shrunk and uploaded with pages. Viewer: play back with a cursor, causal future, filter by type of message, addresses that point to a moment. @TESTS@
+
 Unfinished: raft-kv-store#1, distributed-cache#1 and distributed-cache#2 wait for Manan. No small run for finding 6 (113 operations are left).
 
-## Next (run 14)
+## Next (run 15, the last)
 
-Viewer polish, `dst bench` (events/s, time compression), nightly CI seed sweep.
+Final polish: README, screenshots, docs, ALL TESTS PASSING, and switch the scheduled task off.
 
-- Viewer ideas, best first: play the run back (a cursor that moves through time, with a speed); colors or a filter by type of message; pages for the runs in docs/findings; the plan's rare paths (buggify marks are there already); the causal future next to the past; a part of the view in the address (`#from-to`), so that a link can point to a moment.
-- `dst bench TARGET`: seeds per second, events per second, virtual time over real time, on one core and on all. What is measured goes to standard error or behind a flag, because standard output of `dst` depends only on the arguments (package comment of `internal/cli`). `sweep` has the numbers already.
-- Nightly sweep: a workflow with `schedule` and `workflow_dispatch`, seeds from the run number, `-out` and `-shrink`, and `dst view` for what it finds, uploaded as an artifact. Look at the times in the job "sweep" of ci.yml for how many seeds fit. `sweep -out` could write pages itself.
+- First look at the runs of `ci` and `nightly` for the last commit. A nightly failure of a correct version is either a bug of the target or a deadline that is too short; look at the page in its artifact (or repeat it with the seed from the log, because artifacts cannot be downloaded in the sandbox).
+- README: it has grown with every run and is long. Make it a showcase: what it is and what it found in the first screen, a Mermaid diagram of the architecture (docs/DESIGN.md has one of the life of a run), then the tour. Move details to docs/DESIGN.md. Remove the "under active construction" note, and correct "Dec 21-26".
+- Screenshots in docs/images are up to date with run 14. A short animation of the playback would be nice.
+- Check that `go install ...@latest` works, and what `dst` says outside of the repository for targets that need the source of their guests.
+- Read all doc comments of exported names once more (`go doc -all`), and docs/findings.md with fresh eyes.
 
 If the pull requests are merged:
 
@@ -133,4 +137,6 @@ Ideas for more seeds, if a run has time left: two nodes down at once (`MaxDown`)
 - `viewer`: look at a page before you call a change done. `node --test viewer/test/layout.test.js viewer/test/page.test.js` takes ten seconds; the second needs Playwright, which is in the sandbox. The version in ci.yml is the one of the sandbox (1.63.0).
 - `viewer/assets/app.js` has no tests of its own functions. What can be computed without a browser belongs into `layout.js`.
 - A new kind of trace event is shown as a mark without any change. If it changes the state of a node or has an end, teach `Builder.add`.
-- The screenshots in docs/images are of `abd -bug no-write-back` (seed 2, shrunk) and `election -bug forget-vote -seed 105`, at 1400x760 with a scale of 2, light and dark, reduced to 128 colors.
+- Benchmarks need a quiet machine, and `dst bench` of real programs few seeds (`-seeds 4`). Go tests have no ballast (see `cmd/dst/main.go`), so sweeps in tests are slower than those of `dst`.
+- A flag of the viewer that belongs into a link goes into `formatAddress` and `parseAddress` in `layout.js`.
+- The screenshots in docs/images are of `abd -bug no-write-back` (seed 2, shrunk) and `election -bug forget-vote -seed 105`, at 1400x760 with a scale of 2, light and dark, reduced to 128 colors. The one of `election` is opened with `#from=360000000&to=2795000000&cursor=1080000000`.

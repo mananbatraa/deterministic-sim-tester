@@ -341,6 +341,22 @@ seeds: a bounded queue holds a place for every seed that was handed out, and the
 the first. Stopping after the n-th failure therefore stops at the same seed with any number of
 workers.
 
+### Benchmarks (`bench`)
+
+`dst bench` runs the same seeds in several rounds and with several numbers of workers, one round of each in turn, and reports the median. Every
+round adds up its work, including a hash of the hashes of all runs, and must agree with the first. What was run goes to standard output and
+what was measured to standard error, because the output of `dst` depends on its arguments only.
+
+`cmd/dst` holds 128 MiB that nobody touches. The Go runtime collects garbage when the heap has doubled, and the heap of a simulation is so
+small that this happened all the time and kept the workers waiting. With the ballast the heap has to grow by that much first. A higher `GOGC` would do the same
+for the small targets, but would multiply the 512 MiB that a run of `dcache` needs.
+
+### The nightly sweep
+
+`.github/workflows/nightly.yml` runs a job per target with seeds that nobody has seen: they begin at 10^12, and those of `ci.yml` are below that. `scripts/nightly.sh`
+does the work and can be run by hand: it sweeps, shrinks the first failure of every oracle for at most 20 minutes, and makes pages. They are uploaded with the files for `dst replay`. CI runs the
+script with a planted bug.
+
 ### Trace files (`trace`)
 
 `trace.Writer` is a sink that writes JSON Lines: a header with the version, then one event per line,
@@ -467,6 +483,7 @@ goroutines run, so `guest.Call` holds a lock. Without it, a call in another goro
 | `trace` | Structured trace of every event with Lamport clocks, trace hash, first-divergence comparison, JSON Lines writer and reader |
 | `target` | What a testable system is: setup, bugs, oracles behind one kind of failure, repro files |
 | `sweep` | Many seeds on all cores, with reports in the order of the seeds |
+| `bench` | How fast a target runs, with a check that every round did the same |
 | `internal/eventq` | Pending-event queue: total order by (time, sequence), O(log n) removal by handle |
 | `internal/canon` | Canonical bytes of any Go value, for payload digests |
 | `internal/detlint` | Type-aware lint that keeps nondeterminism out of the engine |
@@ -491,7 +508,7 @@ goroutines run, so `guest.Call` holds a lock. Without it, a call in another goro
 | `internal/slow` | Whether real programs run slowly in this build (race detector, 32 bits), so that tests do fewer runs |
 | `guests/dcache`, `targets/dcache` | The nodes and clients of distributed-cache as programs, in a module of their own, and the harness that checks them; see below |
 | `targets/findings` | A test that replays every run in `docs/findings`, with the version of Go it was found with |
-| `cmd/dst`, `internal/cli` | CLI: `list`, `run`, `sweep`, `replay`, `shrink`, `view`; to come: `bench` |
+| `cmd/dst`, `internal/cli` | CLI: `list`, `run`, `sweep`, `replay`, `shrink`, `view`, `bench` |
 | `viewer` | Turns a run into a web page with a space-time diagram; see below |
 
 ## Testing raft-kv-store (`targets/raftkv`)
@@ -574,12 +591,15 @@ JavaScript that is embedded as it is, and not the React application that was pla
 | `Builder` | A trace sink that reduces the events to a `Model` during the run: a send, its deliveries and its losses become one message, boots, crashes and pauses the states of a node, the start and the end of a fault a band. Timers, and the steps of guests, which are 98% of a run of `dcache`, are only counted |
 | `Model.AddHistory`, `Failure` | The operations of the clients, and the counterexample of `lincheck` by their numbers |
 | `Write` | Puts the model as JSON, the style and the two modules into a page. An import map with `data:` URLs lets a module import the other one within a file |
-| `assets/layout.js` | Pure functions: zoom, ticks, rows of bands, lanes, causal past. Tested with `node --test` |
+| `assets/layout.js` | Pure functions: zoom, ticks, rows of bands, lanes, causal past and future, playing back, addresses. Tested with `node --test` |
 | `assets/app.js` | Draws on a canvas and handles input. Tested in Chromium with Playwright |
 
 - **Causal past.** Selecting an event fades everything that is not in its past, which is Lamport's happened-before. Per node, the past is a prefix of its events, so it is one number per
   node. Going through all arrivals from the last to the first finds them in one pass: an arrival that is in the past adds the events of the sender up to the send. A test compares it with a search
   over all chains of messages in 200 random traces. A crash does not cut the past, because the disk survives it.
+  The future is the same in the other direction, from the first arrival to the last, and a test checks that an event is in the future of another if and only if that one is in its past.
+- **Playing back** draws nothing new: the cursor dims what is right of it, and a message that is under way is where its line crosses the cursor.
+- **Links.** The part of the address after `#` has the view, the cursor and the selection. What does not fit the run is ignored.
 - **Text is never code.** A trace holds text from the system under test. It is escaped in the JSON, the page only ever sets text and no HTML, and its content
   security policy forbids it to load or send anything.
 - **Honest when there is too much.** Above 6,000 messages in the picture it draws every n-th and says so.
