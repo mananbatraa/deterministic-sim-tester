@@ -1,0 +1,12 @@
+{
+  "name": "dst-viewer",
+  "private": true,
+  "type": "module",
+  "imports": {
+    "#layout": "./assets/layout.js"
+  },
+  "scripts": {
+    "test": "node --test test/layout.test.js",
+    "test:page": "node --test test/page.test.js"
+  }
+}

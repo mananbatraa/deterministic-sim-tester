@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>{{.Title}} - dst</title>
+<style>{{.Style}}</style>
+{{.Imports}}
+</head>
+<body>
+<header>
+  <div class="headline">
+    <span id="verdict" class="verdict"></span>
+    <h1>{{.Title}}</h1>
+    <p id="facts" class="facts"></p>
+  </div>
+  <p id="message" class="message"></p>
+</header>
+<nav class="tools" aria-label="View">
+  <div class="group">
+    <button type="button" id="violation" title="v">Violation</button>
+    <button type="button" id="all" title="0">Whole run</button>
+    <button type="button" id="in" title="+" aria-label="Zoom in">+</button>
+    <button type="button" id="out" title="-" aria-label="Zoom out">&minus;</button>
+  </div>
+  <div class="group legend" id="layers"></div>
+  <output id="window" class="window"></output>
+</nav>
+<main>
+  <section class="stage">
+    <div class="scroll" id="scroll">
+      <canvas id="diagram" tabindex="0" role="img" aria-label="Space-time diagram. Arrow keys move, plus and minus zoom, brackets select the previous and the next event. The tabs beside it list the same as text."></canvas>
+    </div>
+    <canvas id="overview" aria-hidden="true"></canvas>
+  </section>
+  <aside>
+    <div class="tabs" role="tablist" aria-label="Details">
+      <button type="button" role="tab" id="tab-story" aria-controls="panel">Violation</button>
+      <button type="button" role="tab" id="tab-ops" aria-controls="panel">Operations</button>
+      <button type="button" role="tab" id="tab-faults" aria-controls="panel">Faults</button>
+      <button type="button" role="tab" id="tab-events" aria-controls="panel">Events</button>
+    </div>
+    <div class="panel" id="panel" role="tabpanel"></div>
+    <div class="detail" id="detail" aria-live="polite"></div>
+  </aside>
+</main>
+<div id="tip" class="tip" hidden></div>
+<noscript>This page draws a trace and needs JavaScript.</noscript>
+{{.Data}}
+{{.Script}}
+</body>
+</html>
