@@ -14,15 +14,19 @@ const NEAR = 6; // how close to a line the pointer has to be
 const LAYERS = [
   { id: "messages", key: "╱", color: "--message", text: "Messages" },
   { id: "lost", key: "✕", color: "--bad", text: "Lost" },
-  { id: "marks", key: "◆", color: "--muted", text: "Logs, disk and other events" },
-  { id: "past", key: "◣", color: "--ink", text: "Fade what cannot have influenced the selection" },
+  { id: "marks", key: "◆", color: "--muted", text: "Logs, disk, other events" },
 ];
 
 const state = {
   view: layout.firstView(model),
   selection: null,
   hover: null,
-  past: null,
+  past: null, // of the selection, as is the future
+  future: null,
+  fade: layout.FADES[0],
+  cursor: null, // the moment that the run is played back to
+  playing: false,
+  hidden: new Set(), // types of messages
   tab: model.failure ? "story" : "ops",
   key: model.failure?.order ? model.failure.order.key : null, // null means all
   layers: Object.fromEntries(LAYERS.map((l) => [l.id, true])),
@@ -65,6 +69,8 @@ function select(selection, show = false) {
   state.selection = selection;
   const point = layout.pointOf(model, selection);
   state.past = point && layout.causalPast(model, point);
+  const start = layout.startOf(model, selection);
+  state.future = start && layout.causalFuture(model, start);
   if (show && selection) {
     const [from, to] = span(selection);
     state.view = layout.reveal(state.view, from, to, model.end);
@@ -126,12 +132,50 @@ function draw() {
   if (state.layers.marks) drawMarks(g, x);
   drawOps(g, x);
   drawFailure(g, x);
+  if (state.cursor !== null) drawCursor(g, x, width);
   g.restore();
   drawNames(g);
 
   const length = layout.formatTime(Math.round(view.to - view.from));
   $("window").textContent = `${layout.formatTime(Math.round(view.from))} + ${length}` +
-    (thinned > 1 ? ` · 1 of ${thinned} messages drawn, zoom in for all` : "");
+    (thinned > 1 ? ` · 1 of ${thinned} messages drawn, zoom in for all` : "") +
+    (state.cursor === null ? "" : " · " + moment(state.cursor));
+}
+
+/** Says how things are at a moment. */
+function moment(at) {
+  const count = (names, what) => (names.length ? `, ${names.join(", ")} ${what}` : "");
+  return `at ${layout.formatTime(Math.round(at))}: ${layout.underWay(model, at).length} under way` +
+    count(layout.nodesIn(model, "down", at), "down") + count(layout.nodesIn(model, "paused", at), "paused");
+}
+
+/** Dims what has not happened yet, and shows where every message is. */
+function drawCursor(g, x, width) {
+  const at = x(state.cursor);
+  if (at < LABELS) return;
+  g.fillStyle = colors.surface;
+  g.globalAlpha = 0.8;
+  g.fillRect(at, layout.SIZES.ruler, width - at, place.height);
+  g.globalAlpha = 1;
+  for (const { m, copy, share } of layout.underWay(model, state.cursor)) {
+    if (state.hidden.has(m.name) || !state.layers[copy.lost ? "lost" : "messages"]) continue;
+    const y1 = place.lanes[m.from].line;
+    const y2 = m.from === m.to ? y1 : place.lanes[m.to].line;
+    const sag = m.from === m.to ? 44 * share * (1 - share) : 0; // the curve of a message to itself
+    g.fillStyle = copy.lost ? colors.bad : colors.message;
+    g.globalAlpha = fadedMessage(m, copy) ? 0.2 : 1;
+    circle(g, at, y1 + (y2 - y1) * share + sag, 4);
+  }
+  g.globalAlpha = 1;
+  g.strokeStyle = colors.ink;
+  g.lineWidth = 1.5;
+  line(g, at, layout.SIZES.ruler - 6, at, place.height);
+  g.fillStyle = colors.ink;
+  g.beginPath();
+  g.moveTo(at - 6, layout.SIZES.ruler - 12);
+  g.lineTo(at + 6, layout.SIZES.ruler - 12);
+  g.lineTo(at, layout.SIZES.ruler - 3);
+  g.fill();
 }
 
 function drawGrid(g, x, width) {
@@ -232,13 +276,16 @@ function drawStates(g, x) {
   });
 }
 
-/** Says whether to draw something pale, given whether it is in the past of the selection. */
-function faded(inPast) {
-  return state.past !== null && state.layers.past && !inPast;
+/** Says whether to draw something pale, given whether it is in the past and in the future of the selection. */
+function faded(inPast, inFuture) {
+  if (state.past === null) return false;
+  return { past: !inPast, future: !inFuture, both: !inPast && !inFuture, off: false }[state.fade];
 }
 
+const fadedMessage = (m, copy) => faded(layout.messageInPast(state.past, m, copy), layout.messageInFuture(state.future, m));
+
 function drawMessages(g, x) {
-  const { every, list } = layout.thin(layout.messagesIn(model, state.view), MAX_MESSAGES);
+  const { every, list } = layout.thin(layout.messagesIn(model, state.view).filter((m) => !state.hidden.has(m.name)), MAX_MESSAGES);
   // Many lines make a solid area, in which paler ones still show where there are more.
   const strength = Math.min(1, Math.max(0.2, Math.sqrt((place.width - LABELS) / 4 / list.length)));
   const late = [];
@@ -259,7 +306,7 @@ function drawMessage(g, x, m, chosen, strength = 1) {
   for (const c of copies) {
     const lost = c !== null && c.lost;
     if (!state.layers[lost ? "lost" : "messages"]) continue;
-    g.globalAlpha = chosen ? 1 : strength * (faded(layout.messageInPast(state.past, m, c)) ? 0.13 : 1);
+    g.globalAlpha = chosen ? 1 : strength * (fadedMessage(m, c) ? 0.13 : 1);
     g.lineWidth = chosen ? 3 : 1.25;
     g.strokeStyle = g.fillStyle = lost ? colors.bad : colors.message;
     let x2 = c ? x(c.at) : x1;
@@ -322,7 +369,7 @@ function drawMarks(g, x) {
     const here = `${k.node} ${Math.round(at)} ${k.kind}`;
     if (!chosen && here === last) continue;
     last = here;
-    g.globalAlpha = chosen || !faded(k.seq <= (state.past?.[k.node] ?? 0)) ? 1 : 0.2;
+    g.globalAlpha = chosen || !faded(k.seq <= state.past?.[k.node], k.seq >= state.future?.[k.node]) ? 1 : 0.2;
     const r = chosen ? 6 : 3.5;
     g.fillStyle = k.kind === "crash" ? colors.bad : STATES.has(k.kind) ? colors.muted : colors.ink;
     if (k.kind === "crash") {
@@ -354,8 +401,10 @@ function drawOps(g, x) {
     const chosen = same(state.selection, { kind: "op", item: op }) || same(state.hover, { kind: "op", item: op });
     const color = part === "culprit" ? colors.bad : colors.op;
     const known = op.outcome === "ok";
-    // An operation can have had an influence if it had begun before the selection.
-    const alpha = !chosen && state.selection && faded(op.from <= span(state.selection)[1]) ? 0.3 : 1;
+    // An operation can have had an influence if it had begun before the selection ended, and
+    // can have been influenced if it ended after the selection began.
+    const [begin, end] = state.selection ? span(state.selection) : [0, 0];
+    const alpha = !chosen && faded(op.from <= end, op.to >= begin) ? 0.3 : 1;
     g.globalAlpha = alpha;
     if (known) {
       g.globalAlpha = alpha * 0.3;
@@ -520,11 +569,16 @@ const panels = {
     return [element("ul", { class: "list" }, ...model.faults.map(faultRow))];
   },
   events() {
-    const events = layout.eventsIn(model, state.view);
+    const events = eventsIn(state.view);
     return [element("p", { class: "note" }, `${events.length} events in the diagram now`),
       element("ul", { class: "list" }, ...events.slice(0, MAX_ROWS).map(eventRow)), ...more(events.length)];
   },
 };
+
+/** Returns the events in a part of the run, without the types of messages that are switched off. */
+function eventsIn(view) {
+  return layout.eventsIn(model, view).filter((e) => e.kind !== "message" || !state.hidden.has(e.item.name));
+}
 
 function more(n) {
   return n > MAX_ROWS ? [element("p", { class: "note" }, `${n - MAX_ROWS} more; zoom in to see them`)] : [];
@@ -583,11 +637,99 @@ function redraw() {
 function refresh(moving = false) {
   redraw();
   clearTimeout(rest);
-  if (moving) rest = setTimeout(showPanel, 120);
-  else {
+  const settled = () => {
     showPanel();
+    writeAddress();
+  };
+  if (moving) rest = setTimeout(settled, 120);
+  else {
+    settled();
     showDetail();
   }
+}
+
+// The address
+
+let started = false; // a page that nobody has touched keeps the address it was opened with
+
+function writeAddress() {
+  if (!started || state.playing) return;
+  try {
+    history.replaceState(null, "", "#" + layout.formatAddress(state));
+  } catch {
+    // Some places that show pages, such as a frame without an origin, do not allow it.
+  }
+}
+
+/** Shows what the address asks for, and returns false if it asks for nothing. */
+function readAddress() {
+  const wanted = layout.parseAddress(location.hash.slice(1), model);
+  if (Object.values(wanted).every((v) => v === null)) return false;
+  pause();
+  state.view = wanted.view ?? state.view;
+  state.cursor = wanted.cursor;
+  setFade(wanted.fade ?? layout.FADES[0]);
+  select(wanted.selection, wanted.view === null);
+  return true;
+}
+
+function setFade(fade) {
+  state.fade = $("fade").value = fade;
+  refresh();
+}
+
+// Playing the run back
+
+let last = 0; // when the cursor was moved, in the time of the browser
+
+function play() {
+  if (state.playing) {
+    pause();
+    return;
+  }
+  const { from, to } = state.view;
+  if (state.cursor === null || state.cursor < from || state.cursor > to || state.cursor >= model.end) state.cursor = from;
+  if (state.cursor >= model.end) return; // a run without time
+  state.playing = true;
+  $("play").textContent = "Pause";
+  last = performance.now();
+  requestAnimationFrame(move);
+}
+
+function pause() {
+  if (!state.playing) return;
+  state.playing = false;
+  $("play").textContent = "Play";
+  refresh();
+}
+
+function move(now) {
+  if (!state.playing) return;
+  // The first frame can have a time from before the click, and a tab in the background gets none for long.
+  const elapsed = Math.min(100, Math.max(0, now - last));
+  last = now;
+  const next = layout.advance(state, elapsed, Number($("speed").value), layout.stopAt(model, state.cursor), model.end);
+  state.cursor = next.cursor;
+  state.view = next.view;
+  if (next.done) {
+    pause();
+    return;
+  }
+  draw();
+  drawOverview();
+  requestAnimationFrame(move);
+}
+
+function setCursor(at) {
+  pause();
+  state.cursor = Math.min(model.end, Math.max(0, at));
+  refresh(true);
+}
+
+function clear() {
+  pause();
+  state.cursor = null;
+  select(null);
 }
 
 // Pointer and keys
@@ -621,10 +763,16 @@ let drag = null;
 
 canvas.addEventListener("pointerdown", (e) => {
   if (e.button !== 0) return;
-  drag = { x: e.clientX, view: state.view, moved: false };
+  const [px, py] = position(e);
+  drag = { x: e.clientX, view: state.view, moved: false, scrub: px > LABELS && py < layout.SIZES.ruler };
   canvas.setPointerCapture(e.pointerId);
+  if (drag.scrub) setCursor(timeAt(px));
 });
 canvas.addEventListener("pointermove", (e) => {
+  if (drag?.scrub) {
+    setCursor(Math.min(state.view.to, Math.max(state.view.from, timeAt(position(e)[0]))));
+    return;
+  }
   if (drag) {
     const by = e.clientX - drag.x;
     if (!drag.moved && Math.abs(by) < 4) return;
@@ -635,10 +783,11 @@ canvas.addEventListener("pointermove", (e) => {
     return;
   }
   const [px, py] = position(e);
+  canvas.classList.toggle("ruler", px > LABELS && py < layout.SIZES.ruler);
   hover(px > LABELS ? hit(px, py) : null, e);
 });
 canvas.addEventListener("pointerup", (e) => {
-  const moved = drag?.moved;
+  const moved = drag?.moved || drag?.scrub;
   drag = null;
   canvas.classList.remove("dragging");
   if (!moved) select(hit(...position(e)));
@@ -697,6 +846,7 @@ const zoomBy = (factor) => setView(layout.zoom(state.view, factor, middle(), mod
 const showAll = () => setView(layout.clamp({ from: 0, to: model.end }, model.end));
 
 function showViolation() {
+  pause();
   state.view = layout.firstView(model);
   state.tab = "story";
   const order = model.failure.order;
@@ -706,13 +856,16 @@ function showViolation() {
 }
 
 function step(by) {
-  const events = layout.eventsIn(model, { from: 0, to: model.end });
+  const events = eventsIn({ from: 0, to: model.end });
   const now = state.selection;
   let i = now ? events.findIndex((e) => same(e, now)) : -1;
   if (i < 0) i = events.findIndex((e) => e.at >= (now ? span(now)[0] : state.view.from)) - (by > 0 ? 1 : 0);
   // The arrival of a message is another event about the same thing.
   do i += by; while (events[i] && now && same(events[i], now));
-  if (events[i]) select({ kind: events[i].kind, item: events[i].item }, true);
+  if (!events[i]) return;
+  pause();
+  if (state.cursor !== null) state.cursor = events[i].at;
+  select({ kind: events[i].kind, item: events[i].item }, true);
 }
 
 const KEYS = {
@@ -725,11 +878,14 @@ const KEYS = {
   v: () => model.failure && showViolation(),
   "[": () => step(-1),
   "]": () => step(1),
-  Escape: () => select(null),
+  " ": play,
+  c: () => setFade(layout.FADES[(layout.FADES.indexOf(state.fade) + 1) % layout.FADES.length]),
+  Escape: clear,
 };
 
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest("select, input, [role=tab]")) return;
+  if (e.key === " " && e.target.closest("button, summary")) return; // that is how these are pressed
   const action = KEYS[e.key];
   if (!action) return;
   e.preventDefault();
@@ -768,6 +924,10 @@ function start() {
   $("in").addEventListener("click", () => zoomBy(0.6));
   $("out").addEventListener("click", () => zoomBy(1 / 0.6));
 
+  $("play").addEventListener("click", play);
+  $("fade").addEventListener("change", () => setFade($("fade").value));
+  showTypes();
+
   const names = Object.keys(panels);
   names.forEach((name, i) => {
     const tab = $("tab-" + name);
@@ -790,8 +950,37 @@ function start() {
     readColors();
     redraw();
   });
-  if (model.failure) showViolation();
-  else refresh();
+  if (!readAddress()) {
+    if (model.failure) showViolation();
+    else refresh();
+  }
+  window.addEventListener("hashchange", readAddress);
+  started = true;
+}
+
+/** Fills the menu that switches types of messages off and on. */
+function showTypes() {
+  const types = layout.messageTypes(model);
+  $("types").hidden = types.length < 2;
+  const title = () => {
+    const shown = types.length - state.hidden.size;
+    $("types").querySelector("summary").textContent = shown === types.length ? "Message types" : `Message types: ${shown} of ${types.length}`;
+  };
+  const boxes = types.map(({ name, count }) => {
+    const box = element("input", { type: "checkbox" });
+    box.checked = true;
+    box.addEventListener("change", () => {
+      if (box.checked) state.hidden.delete(name);
+      else state.hidden.add(name);
+      title();
+      refresh();
+    });
+    return element("label", {}, box, element("span", {}, layout.shortName(name)), element("span", {}, count.toLocaleString("en")));
+  });
+  $("choices").replaceChildren(...boxes);
+  document.addEventListener("pointerdown", (e) => {
+    if (!e.target.closest("#types")) $("types").open = false;
+  });
 }
 
 start();

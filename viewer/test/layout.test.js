@@ -257,3 +257,132 @@ test("faultsAt includes what has not ended", () => {
   assert.deepEqual(layout.faultsAt(m, 5).map((f) => f.from), [2]);
   assert.deepEqual(layout.faultsAt(m, 9).map((f) => f.from), [2]);
 });
+
+test("causalFuture follows messages on, and nothing else", () => {
+  const m = model();
+  // b got message 1 from a, and then sent message 3 to c.
+  assert.deepEqual(layout.causalFuture(m, { node: 0, seq: 1 }), [1, 3, 6]);
+  // The second message from a comes to b after b has sent to c.
+  assert.deepEqual(layout.causalFuture(m, { node: 0, seq: 5 }), [5, 7, Infinity]);
+  // What was lost has no effect.
+  assert.deepEqual(layout.causalFuture(m, { node: 0, seq: 8 }), [8, Infinity, Infinity]);
+  assert.deepEqual(layout.causalFuture(m, { node: 2, seq: 2 }), [9, Infinity, 2]);
+});
+
+// What one event can influence is what has it in its past.
+test("causalFuture is the mirror image of causalPast", () => {
+  let seed = 11;
+  const random = (n) => (seed = (seed * 48271) % 2147483647) % n;
+  for (let round = 0; round < 100; round++) {
+    const nodes = 2 + random(4);
+    const messages = [];
+    const events = []; // {node, seq}
+    for (let seq = 1; seq <= 50; seq++) {
+      if (messages.length && random(2)) {
+        const m = messages[random(messages.length)];
+        const lost = random(5) === 0;
+        m.copies.push({ seq, at: seq, ...(lost && { lost: "x" }) });
+        if (!lost) events.push({ node: m.to, seq });
+      } else {
+        messages.push(message(seq, seq, random(nodes), random(nodes), seq));
+        events.push({ node: messages.at(-1).from, seq });
+      }
+    }
+    const m = { nodes: new Array(nodes).fill(0), messages, marks: [] };
+    const start = events[random(events.length)];
+    const future = layout.causalFuture(m, start);
+    for (const e of events) {
+      const influenced = e.seq >= start.seq && layout.causalPast(m, e)[start.node] >= start.seq;
+      assert.equal(e.seq >= future[e.node], influenced, `${JSON.stringify(start)} on ${JSON.stringify(e)}`);
+    }
+  }
+});
+
+test("messageInFuture looks at the sender", () => {
+  const [first, second, , late] = model().messages;
+  assert.equal(layout.messageInFuture([5, 7, Infinity], first), false);
+  assert.equal(layout.messageInFuture([5, 7, Infinity], late), true);
+  assert.equal(layout.messageInFuture([5, 7, Infinity], second), false);
+  assert.equal(layout.messageInFuture(null, first), true);
+});
+
+test("startOf says where a selection begins", () => {
+  const m = model();
+  const of = (kind, item) => layout.startOf(m, { kind, item });
+  assert.equal(layout.startOf(m, null), null);
+  assert.deepEqual(of("message", m.messages[0]), { node: 0, seq: 1 });
+  assert.deepEqual(of("mark", m.marks[0]), { node: 2, seq: 10 });
+  assert.deepEqual(of("op", { client: 2, from: 4 * S, to: 5 * S }), { node: 2, seq: 6 }); // the event at 4 s counts
+  assert.deepEqual(of("op", { client: 2, from: 0, to: 5 * S }), { node: 2, seq: 1 });
+  assert.equal(of("op", { client: -1, from: 0, to: S }), null);
+  assert.equal(of("fault", {}), null);
+});
+
+test("advance crosses the diagram in the time it should, then moves the diagram", () => {
+  const end = 100 * S;
+  const view = { from: 10 * S, to: 20 * S };
+  const go = (state, elapsed, speed = 1, until = end) => layout.advance(state, elapsed, speed, until, end);
+  assert.deepEqual(go({ cursor: 10 * S, view }, layout.CROSSING / 2), { cursor: 15 * S, view, done: false });
+  assert.deepEqual(go({ cursor: 10 * S, view }, layout.CROSSING / 4, 2), { cursor: 15 * S, view, done: false });
+  assert.deepEqual(go({ cursor: 17 * S, view }, layout.CROSSING / 10), { cursor: 18 * S, view: { from: 10.5 * S, to: 20.5 * S }, done: false });
+  assert.deepEqual(go({ cursor: 17 * S, view }, layout.CROSSING, 4, 17.2 * S), { cursor: 17.2 * S, view, done: true });
+  // At the end of the run the diagram stays, and the cursor goes on.
+  assert.deepEqual(go({ cursor: 98 * S, view: { from: 90 * S, to: end } }, layout.CROSSING), { cursor: end, view: { from: 90 * S, to: end }, done: true });
+  // If somebody has moved the diagram away, it comes back.
+  const back = go({ cursor: 50 * S, view }, 1).view;
+  assert.ok(back.from < 50 * S && back.to > 50 * S && back.to - back.from === 10 * S);
+});
+
+test("playing stops at the violation, then at the end", () => {
+  assert.equal(layout.stopAt(model(), 0), 10 * S);
+  const m = model({ failure: { at: 4 * S } });
+  assert.deepEqual([0, 4 * S - 1, 4 * S, 5 * S].map((at) => layout.stopAt(m, at)), [4 * S, 4 * S, 10 * S, 10 * S]);
+});
+
+test("underWay finds every copy and how far it has come", () => {
+  const m = model();
+  const at = (t) => layout.underWay(m, t).map(({ m, share }) => [m.id, share]);
+  assert.deepEqual(at(0.5 * S), []);
+  assert.deepEqual(at(1.5 * S), [[1, 0.5], [2, 0.5 / 7]]);
+  assert.deepEqual(at(2 * S), [[2, 1 / 7]]); // the first has just arrived
+  assert.deepEqual(at(6 * S), [[2, 5 / 7]]); // lost at once
+  m.messages[0].copies.push({ seq: 3.5, at: 5 * S });
+  assert.deepEqual(at(1.5 * S), [[1, 0.5], [1, 0.125], [2, 0.5 / 7]]);
+});
+
+test("nodesIn looks at the state of that moment", () => {
+  const m = model();
+  m.nodes[1].states = [{ from: 0, to: 3 * S, state: "up" }, { from: 3 * S, to: 5 * S, state: "down" }, { from: 5 * S, to: 10 * S, state: "up" }];
+  assert.deepEqual([2, 3, 5].map((t) => layout.nodesIn(m, "down", t * S)), [[], ["b"], []]);
+});
+
+test("messageTypes puts the most frequent first", () => {
+  const m = model();
+  m.messages[1].name = m.messages[4].name = "p.Ack";
+  m.messages[2].name = "p.Bye";
+  m.messages[3].name = "p.Ack";
+  assert.deepEqual(layout.messageTypes(m), [{ name: "p.Ack", count: 3 }, { name: "p.Bye", count: 1 }, { name: "p.Ping", count: 1 }]);
+});
+
+test("an address leads back to what it was made from", () => {
+  const m = model({ ops: [{ id: 0, from: 0, to: S }], faults: [{ id: 7, from: 0, to: S }] });
+  const items = { message: m.messages[2], mark: m.marks[0], op: m.ops[0], fault: m.faults[0] };
+  for (const [kind, item] of Object.entries(items)) {
+    for (const fade of layout.FADES) {
+      const state = { view: { from: 2 * S, to: 3 * S }, cursor: 5, selection: { kind, item }, fade };
+      const read = layout.parseAddress(layout.formatAddress(state), m);
+      assert.deepEqual(read, { ...state, fade: fade === "past" ? null : fade });
+      assert.equal(read.selection.item, item);
+    }
+  }
+  assert.equal(layout.formatAddress({ view: { from: 0.4, to: 99.6 }, cursor: null, selection: null, fade: "past" }), "from=0&to=100");
+});
+
+test("an address that makes no sense is ignored", () => {
+  const nothing = { view: null, cursor: null, selection: null, fade: null };
+  for (const text of ["", "chapter-2", "from=1", "from=5&to=5", "from=-1&to=5", "from=1e3&to=NaN", "cursor=99999999999999", "message=77", "op=0", "fade=no",
+    "mark=__proto__"]) {
+    assert.deepEqual(layout.parseAddress(text, model()), nothing, text);
+  }
+  assert.deepEqual(layout.parseAddress("from=0&to=9999999999999", model()).view, { from: 0, to: 10 * S });
+});

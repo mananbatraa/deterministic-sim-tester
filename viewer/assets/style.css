@@ -39,13 +39,24 @@ button:hover { border-color: var(--muted); }
 :focus-visible { outline: 2px solid var(--message); outline-offset: 1px; }
 .legend label { display: inline-flex; align-items: center; gap: 5px; margin-right: 8px; cursor: pointer; }
 .legend .key { width: 18px; text-align: center; font-weight: 700; }
-.window { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.fade { display: inline-flex; align-items: center; gap: 6px; }
+#play { min-width: 64px; }
+.menu { position: relative; }
+.menu summary { cursor: pointer; }
+.menu .choices {
+  position: absolute; z-index: 1; top: calc(100% + 6px); left: 0; min-width: 240px; max-height: 50vh; overflow: auto; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: grid; gap: 4px;
+}
+.menu label { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; cursor: pointer; overflow-wrap: anywhere; }
+.menu label span:last-child { color: var(--muted); font-variant-numeric: tabular-nums; }
+.window { flex-basis: 100%; text-align: right; min-height: 1.45em; color: var(--muted); font-variant-numeric: tabular-nums; }
 main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 12px; padding: 0 18px 16px; }
 .stage, aside { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
 canvas { display: block; width: 100%; }
 #diagram { cursor: grab; touch-action: pan-y; }
 #diagram.dragging { cursor: grabbing; }
+#diagram.ruler { cursor: ew-resize; }
 #diagram:focus-visible { outline-offset: -2px; }
 #overview { height: 46px; border-top: 1px solid var(--line); cursor: pointer; touch-action: none; flex: none; }
 .tabs { display: flex; border-bottom: 1px solid var(--line); }

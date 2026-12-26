@@ -25,13 +25,35 @@
     <button type="button" id="in" title="+" aria-label="Zoom in">+</button>
     <button type="button" id="out" title="-" aria-label="Zoom out">&minus;</button>
   </div>
+  <div class="group">
+    <button type="button" id="play" title="space">Play</button>
+    <select id="speed" aria-label="Speed">
+      <option value="0.25">&frac14;&times;</option>
+      <option value="0.5">&frac12;&times;</option>
+      <option value="1" selected>1&times;</option>
+      <option value="2">2&times;</option>
+      <option value="4">4&times;</option>
+    </select>
+  </div>
   <div class="group legend" id="layers"></div>
+  <details class="menu" id="types">
+    <summary>Message types</summary>
+    <div class="choices" id="choices"></div>
+  </details>
+  <label class="fade">Selection shows
+    <select id="fade" title="c">
+      <option value="past">its past</option>
+      <option value="future">its future</option>
+      <option value="both">past and future</option>
+      <option value="off">everything</option>
+    </select>
+  </label>
   <output id="window" class="window"></output>
 </nav>
 <main>
   <section class="stage">
     <div class="scroll" id="scroll">
-      <canvas id="diagram" tabindex="0" role="img" aria-label="Space-time diagram. Arrow keys move, plus and minus zoom, brackets select the previous and the next event. The tabs beside it list the same as text."></canvas>
+      <canvas id="diagram" tabindex="0" role="img" aria-label="Space-time diagram. Arrow keys move, plus and minus zoom, space plays the run back, brackets select the previous and the next event. The tabs beside it list the same as text."></canvas>
     </div>
     <canvas id="overview" aria-hidden="true"></canvas>
   </section>

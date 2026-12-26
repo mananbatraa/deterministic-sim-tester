@@ -49,7 +49,8 @@ async function open(t, name, options = {}) {
     d.dismiss();
   });
   page.on("request", (r) => /^(file|data):/.test(r.url()) || errors.push("request to " + r.url()));
-  await page.goto(pathToFileURL(join(dir, name)).href);
+  const [file, hash] = name.split("#");
+  await page.goto(pathToFileURL(join(dir, file)).href + (hash ? "#" + hash : ""));
   await settle(page);
   t.after(async () => {
     await page.close();
@@ -206,4 +207,137 @@ test("a narrow window works too", async (t) => {
   const wide = await page.evaluate(() => document.documentElement.scrollWidth);
   assert.ok(wide <= 390, `the page is ${wide} wide`);
   assert.ok(await palette(page, "diagram") > 10);
+});
+
+test("the run plays back, stops at the violation, and goes on from there", async (t) => {
+  const page = await open(t, "abd.html");
+  const m = model("abd.html");
+  const cursor = async () => {
+    const found = /at ([\d.]+)(ms|s): \d+ under way/.exec(await text(page, "#window"));
+    return found && Number(found[1]) * (found[2] === "s" ? 1e9 : 1e6);
+  };
+  assert.equal(await cursor(), null);
+  await page.selectOption("#speed", "4");
+  await page.locator("#diagram").focus();
+  await page.keyboard.press("Space");
+  assert.equal(await text(page, "#play"), "Pause");
+  await page.waitForFunction(() => /under way/.test(document.getElementById("window").textContent));
+  const early = await cursor();
+  await settle(page);
+  assert.ok(await cursor() > early, "the cursor stands still");
+  await page.waitForFunction(() => document.getElementById("play").textContent === "Play", null, { timeout: 15_000 });
+  await settle(page);
+  assert.equal(await cursor(), m.failure.at);
+  const before = await text(page, "#window");
+  await page.click("#play");
+  await settle(page);
+  await page.click("#play");
+  await settle(page);
+  assert.ok(await cursor() > m.failure.at);
+  assert.equal(await text(page, "#play"), "Play");
+  const stopped = await text(page, "#window");
+  await settle(page);
+  assert.equal(await text(page, "#window"), stopped, "it goes on after a pause");
+  assert.notEqual(stopped, before);
+  await page.keyboard.press("Escape");
+  await settle(page);
+  assert.equal(await cursor(), null);
+});
+
+test("the ruler moves the cursor, and the picture dims what comes later", async (t) => {
+  const page = await open(t, "abd.html");
+  const box = await page.locator("#diagram").boundingBox();
+  const start = await text(page, "#window");
+  // How much of the color of messages is left and right of the middle.
+  const ink = () => page.evaluate(() => {
+    const c = document.getElementById("diagram");
+    const count = (x, w) => c.getContext("2d").getImageData(x, 40, w, c.height - 40).data
+      .reduce((n, v, i, d) => n + (i % 4 === 0 && d[i + 2] - v > 120), 0);
+    const middle = Math.floor(c.width / 2);
+    return [count(120, middle - 130), count(middle + 10, c.width - middle - 10)];
+  });
+  await page.keyboard.press("Escape");
+  await settle(page);
+  const [, right] = await ink();
+  await page.mouse.click(box.x + box.width / 2, box.y + 10);
+  await settle(page);
+  const shown = await text(page, "#window");
+  assert.ok(shown.startsWith(start + " · at ") && /under way/.test(shown), shown);
+  const [past, future] = await ink();
+  assert.ok(right > 50 && past > 50 && future < right / 10, `${right} before, then ${past} and ${future}`);
+  await page.mouse.move(box.x + box.width / 2, box.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 5000, box.y + 10);
+  await page.mouse.up();
+  await settle(page);
+  assert.ok((await text(page, "#window")).startsWith(start), "the view moved with the cursor");
+  assert.notEqual(await text(page, "#window"), shown);
+  await page.keyboard.press("]"); // takes the cursor along
+  await settle(page);
+  assert.match(await text(page, "#window"), /at .* under way/);
+});
+
+test("a type of message can be switched off", async (t) => {
+  const page = await open(t, "abd.html");
+  const m = model("abd.html");
+  await page.click("#all");
+  const count = new Map();
+  for (const msg of m.messages) count.set(msg.name, (count.get(msg.name) ?? 0) + 1);
+  await page.click("#types summary");
+  const boxes = page.locator("#types input");
+  assert.equal(await boxes.count(), count.size);
+  for (const box of (await boxes.all()).slice(1)) await box.uncheck();
+  assert.equal(await text(page, "#types summary"), `Message types: 1 of ${count.size}`);
+  await page.click("#tab-events"); // which also closes the menu
+  assert.equal(await page.locator("#choices").isVisible(), false);
+  await settle(page);
+  const rows = (await page.locator("#panel li").allInnerTexts()).map((r) => r.replace(/\s+/g, " ")).filter((r) => !r.startsWith("◆"));
+  assert.ok(rows.length > 10);
+  const types = new Set(rows.map((r) => /(?:sends|gets) (\S+)|(\S+) from \S+ is lost/.exec(r)).map((f) => f[1] ?? f[2]));
+  assert.equal(types.size, 1, [...types].join());
+});
+
+test("a selection shows its past, its future, or both", async (t) => {
+  const page = await open(t, "election.html");
+  const picture = () => page.evaluate(() => document.getElementById("diagram").toDataURL());
+  await page.click("#all");
+  await page.click("#tab-events");
+  await page.locator("#panel li button").nth(60).click();
+  await settle(page);
+  const seen = new Set();
+  for (const value of ["past", "future", "both", "off"]) {
+    assert.equal(await page.inputValue("#fade"), value);
+    seen.add(await picture());
+    await page.locator("#diagram").focus();
+    await page.keyboard.press("c");
+    await settle(page);
+  }
+  assert.equal(seen.size, 4, "two of them look the same");
+  assert.ok(seen.has(await picture()), "it does not come back to the first");
+});
+
+test("the address points to a moment", async (t) => {
+  const page = await open(t, "abd.html");
+  assert.equal(new URL(page.url()).hash, "");
+  await page.click("#all");
+  await page.keyboard.press("+");
+  await page.click("#tab-faults");
+  await page.click("#panel li button");
+  const box = await page.locator("#diagram").boundingBox();
+  await page.mouse.click(box.x + 500, box.y + 10);
+  await page.selectOption("#fade", "future");
+  await settle(page);
+  const { hash } = new URL(page.url());
+  assert.match(hash, /^#from=\d+&to=\d+&cursor=\d+&fault=\d+&fade=future$/);
+
+  const other = await open(t, "abd.html" + hash);
+  for (const id of ["#window", "#detail"]) assert.equal(await text(other, id), await text(page, id));
+  assert.equal(await other.inputValue("#fade"), "future");
+  await other.evaluate(() => { location.hash = "from=0&to=1000000000"; });
+  await settle(other);
+  assert.equal(await text(other, "#window"), "0s + 1s");
+  assert.equal(await text(other, "#detail"), "");
+
+  const nonsense = await open(t, "abd.html#from=9&to=3&message=99999999&fade=x");
+  assert.match(await text(nonsense, "#detail"), /read\(x\)/); // the violation, as without it
 });

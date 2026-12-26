@@ -252,10 +252,139 @@ export function causalPast(model, point) {
   return past;
 }
 
+/**
+ * Returns where and when a selection begins, as {node, seq}, or null. Its future is that of
+ * its beginning, as its past is that of its end, which pointOf returns.
+ */
+export function startOf(model, selection) {
+  const point = pointOf(model, selection);
+  if (!point) return null;
+  const { kind, item } = selection;
+  if (kind === "message") return { node: item.from, seq: item.seq };
+  if (kind === "op") return { node: item.client, seq: seqAt(model, item.from - 1) + 1 };
+  return point;
+}
+
+/**
+ * Returns the causal future of a point {node, seq} as the number of the first event of
+ * every node that it can have influenced, Infinity for a node without any.
+ */
+export function causalFuture(model, point) {
+  const future = model.nodes.map(() => Infinity);
+  future[point.node] = point.seq;
+  const arrivals = [];
+  for (const m of model.messages) {
+    for (const c of m.copies) {
+      if (!c.lost && c.seq > point.seq) arrivals.push({ m, seq: c.seq });
+    }
+  }
+  arrivals.sort((a, b) => a.seq - b.seq); // the mirror image of the past
+  for (const { m, seq } of arrivals) {
+    if (m.seq >= future[m.from]) future[m.to] = Math.min(future[m.to], seq);
+  }
+  return future;
+}
+
+/** Says whether a message is part of a future. Without a future, everything is. */
+export function messageInFuture(future, m) {
+  return !future || m.seq >= future[m.from];
+}
+
 /** Says whether a copy of a message, or the message if there is none, is part of a past. Without a past, everything is. */
 export function messageInPast(past, m, copy) {
   if (!past) return true;
   return copy && !copy.lost ? copy.seq <= past[m.to] : m.seq <= past[m.from];
+}
+
+// Playing the run back
+
+/** How long it takes at normal speed until the cursor has crossed the diagram, in milliseconds. */
+export const CROSSING = 12_000;
+
+/** The place in the diagram, from 0 to 1, from which on the diagram moves and not the cursor. */
+const HOLD = 0.75;
+
+/**
+ * Moves the cursor on by some milliseconds of real time, but not beyond until, and the view
+ * with it. Returns {cursor, view, done}.
+ */
+export function advance({ cursor, view }, elapsed, speed, until, end) {
+  const span = view.to - view.from;
+  const next = Math.min(until, cursor + (span / CROSSING) * speed * elapsed);
+  const shown = reveal(view, next, next, end);
+  const held = shown.from + span * HOLD;
+  const moved = next > held ? clamp({ from: shown.from + next - held, to: shown.to + next - held }, end) : shown;
+  return { cursor: next, view: moved, done: next >= until };
+}
+
+/** Returns where to stop: at the violation, or if that is over, at the end of the run. */
+export function stopAt(model, cursor) {
+  const f = model.failure;
+  return f && cursor < f.at ? f.at : model.end;
+}
+
+/** Returns the copies that are on their way at a time, as {m, copy, share} with the part of the way that is done. */
+export function underWay(model, at) {
+  const out = [];
+  for (const m of model.messages) {
+    if (m.sent > at) break; // they are sorted by when they were sent
+    for (const copy of m.copies) {
+      if (copy.at > at) out.push({ m, copy, share: (at - m.sent) / (copy.at - m.sent) });
+    }
+  }
+  return out;
+}
+
+/** Returns the names of the nodes that are in a state at a time. */
+export function nodesIn(model, state, at) {
+  return model.nodes.filter((n) => n.states.some((s) => s.state === state && s.from <= at && at < s.to)).map((n) => n.name);
+}
+
+// Types of messages
+
+/** Returns the types of messages as {name, count}, the most frequent first. */
+export function messageTypes(model) {
+  const counts = new Map();
+  for (const m of model.messages) counts.set(m.name, (counts.get(m.name) ?? 0) + 1);
+  return [...counts].map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || (a.name < b.name ? -1 : 1));
+}
+
+// Addresses. The part of the address after "#" says what the page shows, so that a link
+// can point to a moment.
+
+const IDENTITY = { message: "id", op: "id", fault: "id", mark: "seq" };
+const LISTS = { message: "messages", op: "ops", fault: "faults", mark: "marks" };
+
+/** Writes {view, cursor, selection, fade} for the address. */
+export function formatAddress({ view, cursor, selection, fade }) {
+  const out = new URLSearchParams({ from: Math.round(view.from), to: Math.round(view.to) });
+  if (cursor !== null) out.set("cursor", Math.round(cursor));
+  if (selection) out.set(selection.kind, selection.item[IDENTITY[selection.kind]]);
+  if (fade !== FADES[0]) out.set("fade", fade);
+  return out.toString();
+}
+
+/** What a selection can fade: all but its past, its future, or both, or nothing. */
+export const FADES = ["past", "future", "both", "off"];
+
+/** Reads an address. What is missing or makes no sense for this run is null. */
+export function parseAddress(text, model) {
+  const params = new URLSearchParams(text);
+  const number = (name) => (/^\d{1,16}$/.test(params.get(name) ?? "") ? Number(params.get(name)) : null);
+  const [from, to, cursor] = ["from", "to", "cursor"].map(number);
+  let selection = null;
+  for (const [kind, list] of Object.entries(LISTS)) {
+    const id = number(kind);
+    const item = id === null ? undefined : model[list].find((i) => i[IDENTITY[kind]] === id);
+    if (item) selection = { kind, item };
+  }
+  return {
+    view: from !== null && to !== null && from < to ? clamp({ from, to }, model.end) : null,
+    cursor: cursor !== null && cursor <= model.end ? cursor : null,
+    selection,
+    fade: FADES.includes(params.get("fade")) ? params.get("fade") : null,
+  };
 }
 
 // Text
